@@ -4,8 +4,10 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// Shadow Thief - STEP 2: shadows + drag movement + guard + invisible moon drag.
+/// Shadow Thief - STEP 3: splash/menu/pause/win/caught screens, stars, save.
+/// Gameplay: shadows + drag-only movement + guard + invisible moon drag.
 /// Placeholder shapes, flat top-down, portrait. No shop / ads / art yet.
+/// Continue button is a disabled placeholder (dummy ad service comes later).
 /// Core rule: thief is safe only inside a pillar shadow polygon (the same
 /// polygon that is drawn) or on the start/gem platforms. In light for more
 /// than LevelData.exposureLimit seconds = caught.
@@ -46,16 +48,31 @@ public class Game : MonoBehaviour
     const float DragThresholdPx = 28f;
     int dragFingerId = -1;
 
+    // Screen flow (Step 3)
+    enum Screen { Splash, Menu, Levels, Settings, Playing, Paused, Complete, Caught }
+    Screen screen = Screen.Splash;
+    float splashTimer;
+    const int TotalLevels = 10;            // placeholder grid; real levels in Step 4
+    int currentLevel = 1;
+    int unlockedLevel = 1;
+    bool musicOn = true;
+    bool soundOn = true;
+
     // UI
     RectTransform moonIcon;
     Image moonGlow;
     Text hudText;
     RectTransform panelRect;
     RectTransform hudRect;
-    GameObject overlay;
-    Text overlayTitle;
-    Text overlaySub;
-    Text overlayButtonText;
+    GameObject hudBarObj;
+    GameObject moonZoneObj;
+    GameObject pauseButtonObj;
+    GameObject splashScreen, menuScreen, levelsScreen, settingsScreen;
+    GameObject pauseScreen, completeScreen, caughtScreen;
+    Text completeStars, completeStats, caughtReason;
+    Text musicToggleText, soundToggleText;
+    readonly List<Button> levelButtons = new List<Button>();
+    readonly List<Text> levelButtonTexts = new List<Text>();
 
     static readonly Color FloorColor = new Color(0.24f, 0.22f, 0.40f);
     static readonly Color ShadowColor = new Color(0.03f, 0.02f, 0.09f, 1f);
@@ -67,6 +84,7 @@ public class Game : MonoBehaviour
 
     void Awake()
     {
+        LoadSave();
         level = LevelData.CreateTestLevel();
         BuildCamera();
         BuildWorld();
@@ -75,6 +93,48 @@ public class Game : MonoBehaviour
         try { BuildUI(); }
         catch (System.Exception e) { Debug.LogException(e); }
         ResetLevel();
+        ShowSplash();
+    }
+
+    // ---------- save (PlayerPrefs) ----------
+
+    void LoadSave()
+    {
+        unlockedLevel = Mathf.Clamp(PlayerPrefs.GetInt("unlockedLevel", 1), 1, TotalLevels);
+        currentLevel = unlockedLevel;
+        musicOn = PlayerPrefs.GetInt("musicOn", 1) == 1;
+        soundOn = PlayerPrefs.GetInt("soundOn", 1) == 1;
+        ApplyAudioSettings();
+    }
+
+    int BestStars(int lvl) { return PlayerPrefs.GetInt("bestStars" + lvl, 0); }
+
+    void SaveWin(int stars)
+    {
+        if (stars > BestStars(currentLevel))
+            PlayerPrefs.SetInt("bestStars" + currentLevel, stars);
+        unlockedLevel = Mathf.Max(unlockedLevel,
+                                  Mathf.Min(TotalLevels, currentLevel + 1));
+        PlayerPrefs.SetInt("unlockedLevel", unlockedLevel);
+        PlayerPrefs.Save();
+    }
+
+    void ApplyAudioSettings()
+    {
+        // No audio assets yet; sound toggle already drives the listener so
+        // it takes effect the moment sounds land. Music flag is saved for
+        // the audio step.
+        AudioListener.volume = soundOn ? 1f : 0f;
+    }
+
+    void OnApplicationPause(bool paused)
+    {
+        if (paused && screen == Screen.Playing) PauseGame();
+    }
+
+    void OnApplicationFocus(bool focused)
+    {
+        if (!focused && screen == Screen.Playing) PauseGame();
     }
 
     // ---------- construction ----------
@@ -311,6 +371,7 @@ public class Game : MonoBehaviour
         // HUD bar: anchored top, stretch width, 150 tall. raycastTarget=false
         // so it can never block taps.
         var hudBar = UIObject("HudBar", canvasGo.transform);
+        hudBarObj = hudBar;
         hudRect = Rect(hudBar, new Vector2(0f, 1f), new Vector2(1f, 1f),
                        new Vector2(0f, -150f), Vector2.zero);
         var hudImg = hudBar.AddComponent<Image>();
@@ -330,6 +391,7 @@ public class Game : MonoBehaviour
         // a hint. Dragging horizontally anywhere in this bottom zone
         // rotates the moon (handled in HandleDrag, not by a Slider).
         var panel = UIObject("MoonZone", canvasGo.transform);
+        moonZoneObj = panel;
         panelRect = Rect(panel, new Vector2(0f, 0f), new Vector2(1f, 0f),
                          Vector2.zero, new Vector2(0f, 360f));
         var panelImg = panel.AddComponent<Image>();
@@ -378,7 +440,7 @@ public class Game : MonoBehaviour
         moonCut.rectTransform.anchoredPosition = new Vector2(30f, 14f);
         UpdateMoonIcon();
 
-        BuildOverlay(canvasGo.transform);
+        BuildScreens(canvasGo.transform);
     }
 
     static void Stretch(RectTransform rt, float minX, float minY, float maxX, float maxY)
@@ -389,35 +451,264 @@ public class Game : MonoBehaviour
         rt.offsetMax = Vector2.zero;
     }
 
-    void BuildOverlay(Transform parent)
+    // ---------- screens (Step 3) ----------
+    // Every screen is a full-screen Image with raycastTarget=true, so it
+    // blocks gameplay input underneath; gameplay also only runs in the
+    // Playing state. Purple/gold placeholder style matching the concept.
+
+    GameObject MakeScreen(Transform parent, string name, float alpha = 0.96f)
     {
-        overlay = UIObject("Overlay", parent);
-        var img = overlay.AddComponent<Image>();
-        img.sprite = quadSprite; img.color = new Color(0.05f, 0.04f, 0.14f, 0.88f);
+        var go = UIObject(name, parent);
+        var img = go.AddComponent<Image>();
+        img.sprite = quadSprite;
+        img.color = new Color(0.10f, 0.07f, 0.24f, alpha);
+        img.raycastTarget = true;               // block input below
         Stretch(img.rectTransform, 0f, 0f, 1f, 1f);
+        go.SetActive(false);
+        return go;
+    }
 
-        overlayTitle = MakeText(overlay.transform, "", 96, GoldColor,
-                                new Vector2(0f, 0.55f), new Vector2(1f, 0.75f),
-                                Vector2.zero, Vector2.zero);
-        overlaySub = MakeText(overlay.transform, "", 44, Color.white,
-                              new Vector2(0f, 0.45f), new Vector2(1f, 0.55f),
-                              Vector2.zero, Vector2.zero);
+    Button MakeButton(Transform parent, string label, float yMin, float yMax,
+                      UnityEngine.Events.UnityAction onClick,
+                      float xMin = 0.22f, float xMax = 0.78f, bool gold = true)
+    {
+        var go = UIObject("Button_" + label, parent);
+        var img = go.AddComponent<Image>();
+        img.sprite = quadSprite;
+        img.color = gold ? GoldColor : new Color(0.30f, 0.22f, 0.55f, 1f);
+        img.raycastTarget = true;
+        var rt = img.rectTransform;
+        rt.anchorMin = new Vector2(xMin, yMin);
+        rt.anchorMax = new Vector2(xMax, yMax);
+        rt.offsetMin = Vector2.zero;
+        rt.offsetMax = Vector2.zero;
+        var btn = go.AddComponent<Button>();
+        btn.targetGraphic = img;
+        if (onClick != null) btn.onClick.AddListener(onClick);
+        MakeText(go.transform, label, 52,
+                 gold ? new Color(0.15f, 0.10f, 0.02f) : Color.white,
+                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+        return btn;
+    }
 
-        var btnGo = UIObject("RetryButton", overlay.transform);
-        var btnImg = btnGo.AddComponent<Image>();
-        btnImg.sprite = quadSprite; btnImg.color = GoldColor; btnImg.raycastTarget = true;
-        var brt = btnImg.rectTransform;
-        brt.anchorMin = new Vector2(0.25f, 0.30f);
-        brt.anchorMax = new Vector2(0.75f, 0.40f);
-        brt.offsetMin = Vector2.zero;
-        brt.offsetMax = Vector2.zero;
-        var btn = btnGo.AddComponent<Button>();
-        btn.targetGraphic = btnImg;
-        btn.onClick.AddListener(ResetLevel);
-        overlayButtonText = MakeText(btnGo.transform, "RETRY", 56,
-                                     new Color(0.15f, 0.10f, 0.02f),
-                                     Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-        overlay.SetActive(false);
+    void BuildScreens(Transform parent)
+    {
+        // Pause button (top-right, over HUD) - only visible while playing.
+        pauseButtonObj = UIObject("PauseButton", parent);
+        var pImg = pauseButtonObj.AddComponent<Image>();
+        pImg.sprite = circleSprite;
+        pImg.color = new Color(0.30f, 0.22f, 0.55f, 0.95f);
+        pImg.raycastTarget = true;
+        var prt = pImg.rectTransform;
+        prt.anchorMin = new Vector2(1f, 1f);
+        prt.anchorMax = new Vector2(1f, 1f);
+        prt.pivot = new Vector2(1f, 1f);
+        prt.anchoredPosition = new Vector2(-18f, -18f);
+        prt.sizeDelta = new Vector2(114f, 114f);
+        var pBtn = pauseButtonObj.AddComponent<Button>();
+        pBtn.targetGraphic = pImg;
+        pBtn.onClick.AddListener(PauseGame);
+        MakeText(pauseButtonObj.transform, "II", 54, GoldColor,
+                 Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+
+        // Splash: NOVA STUDIO, auto-advances, tap to skip.
+        splashScreen = MakeScreen(parent, "Splash", 1f);
+        MakeText(splashScreen.transform, "NOVA STUDIO", 92, GoldColor,
+                 new Vector2(0f, 0.45f), new Vector2(1f, 0.60f),
+                 Vector2.zero, Vector2.zero);
+        MakeText(splashScreen.transform, "presents", 40,
+                 new Color(0.85f, 0.82f, 1f),
+                 new Vector2(0f, 0.38f), new Vector2(1f, 0.45f),
+                 Vector2.zero, Vector2.zero);
+        var splashBtn = splashScreen.AddComponent<Button>();
+        splashBtn.targetGraphic = splashScreen.GetComponent<Image>();
+        splashBtn.onClick.AddListener(ShowMenu);
+
+        // Main menu.
+        menuScreen = MakeScreen(parent, "Menu");
+        MakeText(menuScreen.transform, "SHADOW", 118, GoldColor,
+                 new Vector2(0f, 0.74f), new Vector2(1f, 0.86f),
+                 Vector2.zero, Vector2.zero);
+        MakeText(menuScreen.transform, "THIEF", 118, Color.white,
+                 new Vector2(0f, 0.64f), new Vector2(1f, 0.76f),
+                 Vector2.zero, Vector2.zero);
+        MakeText(menuScreen.transform, "Stay in shadow. Steal the gem.", 40,
+                 new Color(0.85f, 0.82f, 1f),
+                 new Vector2(0f, 0.58f), new Vector2(1f, 0.64f),
+                 Vector2.zero, Vector2.zero);
+        MakeButton(menuScreen.transform, "PLAY", 0.44f, 0.535f,
+                   () => StartLevel(currentLevel));
+        MakeButton(menuScreen.transform, "LEVELS", 0.325f, 0.415f,
+                   ShowLevels, gold: false);
+        MakeButton(menuScreen.transform, "SETTINGS", 0.21f, 0.30f,
+                   ShowSettings, gold: false);
+
+        // Level select placeholder: 10 levels, locked beyond unlocks.
+        levelsScreen = MakeScreen(parent, "Levels");
+        MakeText(levelsScreen.transform, "SELECT LEVEL", 72, GoldColor,
+                 new Vector2(0f, 0.84f), new Vector2(1f, 0.93f),
+                 Vector2.zero, Vector2.zero);
+        for (int i = 0; i < TotalLevels; i++)
+        {
+            int lvl = i + 1;
+            int col = i % 5, row = i / 5;
+            float xMin = 0.06f + col * 0.18f;
+            float yMax = 0.78f - row * 0.20f;
+            var b = MakeButton(levelsScreen.transform, lvl.ToString(),
+                               yMax - 0.15f, yMax,
+                               () => StartLevel(lvl),
+                               xMin, xMin + 0.15f, gold: false);
+            levelButtons.Add(b);
+            levelButtonTexts.Add(b.GetComponentInChildren<Text>());
+        }
+        MakeButton(levelsScreen.transform, "BACK", 0.10f, 0.19f, ShowMenu);
+
+        // Settings: mute toggles, saved.
+        settingsScreen = MakeScreen(parent, "Settings");
+        MakeText(settingsScreen.transform, "SETTINGS", 72, GoldColor,
+                 new Vector2(0f, 0.78f), new Vector2(1f, 0.88f),
+                 Vector2.zero, Vector2.zero);
+        var musicBtn = MakeButton(settingsScreen.transform, "", 0.58f, 0.68f,
+                                  ToggleMusic, gold: false);
+        musicToggleText = musicBtn.GetComponentInChildren<Text>();
+        var soundBtn = MakeButton(settingsScreen.transform, "", 0.44f, 0.54f,
+                                  ToggleSound, gold: false);
+        soundToggleText = soundBtn.GetComponentInChildren<Text>();
+        MakeButton(settingsScreen.transform, "BACK", 0.24f, 0.335f, ShowMenu);
+        RefreshSettings();
+
+        // Pause.
+        pauseScreen = MakeScreen(parent, "Pause", 0.88f);
+        MakeText(pauseScreen.transform, "PAUSED", 88, GoldColor,
+                 new Vector2(0f, 0.66f), new Vector2(1f, 0.78f),
+                 Vector2.zero, Vector2.zero);
+        MakeButton(pauseScreen.transform, "RESUME", 0.50f, 0.595f, ResumeGame);
+        MakeButton(pauseScreen.transform, "RETRY", 0.385f, 0.475f,
+                   () => StartLevel(currentLevel), gold: false);
+        MakeButton(pauseScreen.transform, "MENU", 0.27f, 0.36f,
+                   ShowMenu, gold: false);
+
+        // Level complete: stars + stats + Replay/Next/Menu.
+        completeScreen = MakeScreen(parent, "Complete", 0.92f);
+        MakeText(completeScreen.transform, "LEVEL COMPLETE!", 76, GoldColor,
+                 new Vector2(0f, 0.76f), new Vector2(1f, 0.87f),
+                 Vector2.zero, Vector2.zero);
+        completeStars = MakeText(completeScreen.transform, "", 120, GoldColor,
+                 new Vector2(0f, 0.63f), new Vector2(1f, 0.76f),
+                 Vector2.zero, Vector2.zero);
+        completeStats = MakeText(completeScreen.transform, "", 46, Color.white,
+                 new Vector2(0f, 0.53f), new Vector2(1f, 0.63f),
+                 Vector2.zero, Vector2.zero);
+        MakeButton(completeScreen.transform, "NEXT", 0.38f, 0.475f,
+                   () => StartLevel(Mathf.Min(TotalLevels, currentLevel + 1)));
+        MakeButton(completeScreen.transform, "REPLAY", 0.265f, 0.355f,
+                   () => StartLevel(currentLevel), gold: false);
+        MakeButton(completeScreen.transform, "MENU", 0.15f, 0.24f,
+                   ShowMenu, gold: false);
+
+        // Caught: reason + Retry/Menu + disabled Continue placeholder.
+        caughtScreen = MakeScreen(parent, "Caught", 0.92f);
+        MakeText(caughtScreen.transform, "CAUGHT!", 96,
+                 new Color(0.95f, 0.35f, 0.30f),
+                 new Vector2(0f, 0.72f), new Vector2(1f, 0.85f),
+                 Vector2.zero, Vector2.zero);
+        caughtReason = MakeText(caughtScreen.transform, "", 46, Color.white,
+                 new Vector2(0f, 0.62f), new Vector2(1f, 0.72f),
+                 Vector2.zero, Vector2.zero);
+        var contBtn = MakeButton(caughtScreen.transform,
+                                 "CONTINUE (AD - SOON)", 0.46f, 0.555f, null,
+                                 gold: false);
+        contBtn.interactable = false;   // dummy ad service arrives later
+        MakeButton(caughtScreen.transform, "RETRY", 0.345f, 0.44f,
+                   () => StartLevel(currentLevel));
+        MakeButton(caughtScreen.transform, "MENU", 0.23f, 0.32f,
+                   ShowMenu, gold: false);
+    }
+
+    // ---------- screen flow ----------
+
+    void SetScreen(Screen next)
+    {
+        screen = next;
+        bool inGame = next == Screen.Playing || next == Screen.Paused ||
+                      next == Screen.Complete || next == Screen.Caught;
+        if (splashScreen != null) splashScreen.SetActive(next == Screen.Splash);
+        if (menuScreen != null) menuScreen.SetActive(next == Screen.Menu);
+        if (levelsScreen != null) levelsScreen.SetActive(next == Screen.Levels);
+        if (settingsScreen != null) settingsScreen.SetActive(next == Screen.Settings);
+        if (pauseScreen != null) pauseScreen.SetActive(next == Screen.Paused);
+        if (completeScreen != null) completeScreen.SetActive(next == Screen.Complete);
+        if (caughtScreen != null) caughtScreen.SetActive(next == Screen.Caught);
+        if (hudBarObj != null) hudBarObj.SetActive(inGame);
+        if (moonZoneObj != null) moonZoneObj.SetActive(inGame);
+        if (pauseButtonObj != null) pauseButtonObj.SetActive(next == Screen.Playing);
+    }
+
+    void ShowSplash() { splashTimer = 0f; SetScreen(Screen.Splash); }
+    void ShowMenu() { ResetLevel(); SetScreen(Screen.Menu); }
+    void ShowSettings() { RefreshSettings(); SetScreen(Screen.Settings); }
+
+    void ShowLevels()
+    {
+        for (int i = 0; i < levelButtons.Count; i++)
+        {
+            int lvl = i + 1;
+            bool unlocked = lvl <= unlockedLevel;
+            levelButtons[i].interactable = unlocked;
+            int stars = BestStars(lvl);
+            levelButtonTexts[i].text = unlocked
+                ? lvl + "\n" + new string('*', stars) + new string('-', 3 - stars)
+                : lvl + "\nLOCKED";
+            levelButtonTexts[i].fontSize = unlocked ? 48 : 34;
+        }
+        SetScreen(Screen.Levels);
+    }
+
+    void RefreshSettings()
+    {
+        if (musicToggleText != null)
+            musicToggleText.text = "MUSIC: " + (musicOn ? "ON" : "OFF");
+        if (soundToggleText != null)
+            soundToggleText.text = "SOUND: " + (soundOn ? "ON" : "OFF");
+    }
+
+    void ToggleMusic()
+    {
+        musicOn = !musicOn;
+        PlayerPrefs.SetInt("musicOn", musicOn ? 1 : 0);
+        PlayerPrefs.Save();
+        RefreshSettings();
+    }
+
+    void ToggleSound()
+    {
+        soundOn = !soundOn;
+        PlayerPrefs.SetInt("soundOn", soundOn ? 1 : 0);
+        PlayerPrefs.Save();
+        ApplyAudioSettings();
+        RefreshSettings();
+    }
+
+    void StartLevel(int lvl)
+    {
+        currentLevel = Mathf.Clamp(lvl, 1, TotalLevels);
+        // Step 4 brings real per-level layouts; until then every level
+        // uses the verified test layout.
+        ResetLevel();
+        SetScreen(Screen.Playing);
+    }
+
+    void PauseGame()
+    {
+        if (screen != Screen.Playing) return;
+        EndDrag();
+        if (moonDragging) EndMoonDrag();
+        SetScreen(Screen.Paused);   // Update() freezes gameplay + timers
+    }
+
+    void ResumeGame()
+    {
+        if (screen == Screen.Paused) SetScreen(Screen.Playing);
     }
 
     // ---------- gameplay ----------
@@ -441,7 +732,6 @@ public class Game : MonoBehaviour
         guardWaitTimer = 0f;
         guardFacing = (level.guardWaypoints[guardWaypoint] - guardPos).normalized;
         SyncGuard();
-        if (overlay != null) overlay.SetActive(false);
         UpdateShadows();
         SyncThief();
     }
@@ -528,7 +818,12 @@ public class Game : MonoBehaviour
 
     void Update()
     {
-        if (!finished)
+        if (screen == Screen.Splash)
+        {
+            splashTimer += Time.deltaTime;
+            if (splashTimer >= 1.6f) ShowMenu();
+        }
+        if (screen == Screen.Playing && !finished)
         {
             elapsed += Time.deltaTime;
             HandleDrag();
@@ -738,17 +1033,25 @@ public class Game : MonoBehaviour
         if (Vector2.Distance(thiefPos, level.gemPos) <= 0.55f)
         {
             finished = true;
-            ShowOverlay("GEM STOLEN!",
-                        "Time " + elapsed.ToString("0.0") + "s   Moon moves " + moonMoves,
-                        "PLAY AGAIN");
+            int stars = 1
+                + (moonMoves <= level.starMoonMoves ? 1 : 0)
+                + (elapsed <= level.starTimeSeconds ? 1 : 0);
+            SaveWin(stars);
+            if (completeStars != null)
+                completeStars.text = new string('*', stars) +
+                                     new string('-', 3 - stars);
+            if (completeStats != null)
+                completeStats.text = "Level " + currentLevel +
+                    "   Time " + elapsed.ToString("0.0") + "s" +
+                    "   Moon moves " + moonMoves;
+            destMarker.gameObject.SetActive(false);
+            SetScreen(Screen.Complete);
             return;
         }
         if (TorchCatchesThief())
         {
             finished = true;
-            ShowOverlay("CAUGHT!",
-                        "The guard's torch found you!",
-                        "RETRY");
+            ShowCaught("The guard's torch found you!");
             return;
         }
         if (IsSafe(thiefPos))
@@ -761,27 +1064,22 @@ public class Game : MonoBehaviour
             if (exposureTimer > level.exposureLimit)
             {
                 finished = true;
-                ShowOverlay("CAUGHT!",
-                            "You stood in the light too long.",
-                            "RETRY");
+                ShowCaught("You stood in the light too long.");
             }
         }
     }
 
-    void ShowOverlay(string title, string sub, string button)
+    void ShowCaught(string reason)
     {
-        if (overlay == null) return;
-        overlayTitle.text = title;
-        overlaySub.text = sub;
-        overlayButtonText.text = button;
-        overlay.SetActive(true);
+        if (caughtReason != null) caughtReason.text = reason;
         destMarker.gameObject.SetActive(false);
+        SetScreen(Screen.Caught);
     }
 
     void UpdateHud()
     {
         if (hudText == null) return;
-        hudText.text = "Moves " + moonMoves +
+        hudText.text = "Lv " + currentLevel + "   Moves " + moonMoves +
                        "    Time " + elapsed.ToString("0.0") + "s" +
                        "    Moon " + Mathf.RoundToInt(moonAngle) + " deg";
     }
