@@ -41,6 +41,9 @@ public class Game : MonoBehaviour
     int guardWaypoint;
     float guardWaitTimer;
     bool dragMoving;
+    bool dragActive; // true only after finger moved past threshold (taps never move thief)
+    Vector2 dragStartPos;
+    const float DragThresholdPx = 28f;
     int dragFingerId = -1;
 
     // UI
@@ -424,6 +427,7 @@ public class Game : MonoBehaviour
         thiefPos = level.startPos;
         destination = null;
         dragMoving = false;
+        dragActive = false;
         dragFingerId = -1;
         moonAngle = level.moonStartAngle;
         exposureTimer = 0f;
@@ -571,14 +575,20 @@ public class Game : MonoBehaviour
                 {
                     if (IsOnUi(touch.position, touch.fingerId)) continue;
                     dragMoving = true;
+                    dragActive = false;
+                    dragStartPos = touch.position;
                     dragFingerId = touch.fingerId;
-                    SetDragTarget(touch.position);
+                    // No target on touch-down: a tap must not move the thief.
                 }
                 else if (dragMoving && touch.fingerId == dragFingerId)
                 {
-                    if (touch.phase == TouchPhase.Moved ||
-                        touch.phase == TouchPhase.Stationary)
-                        SetDragTarget(touch.position);
+                    if (touch.phase == TouchPhase.Moved)
+                    {
+                        if (!dragActive &&
+                            Vector2.Distance(touch.position, dragStartPos) >= DragThresholdPx)
+                            dragActive = true;
+                        if (dragActive) SetDragTarget(touch.position);
+                    }
                     else if (touch.phase == TouchPhase.Ended ||
                              touch.phase == TouchPhase.Canceled)
                         EndDrag();
@@ -603,12 +613,16 @@ public class Game : MonoBehaviour
         else if (Input.GetMouseButtonDown(0) && !IsOnUi(Input.mousePosition, -1))
         {
             dragMoving = true;
+            dragActive = false;
+            dragStartPos = Input.mousePosition;
             dragFingerId = -1;
-            SetDragTarget(Input.mousePosition);
         }
         else if (dragMoving && Input.GetMouseButton(0))
         {
-            SetDragTarget(Input.mousePosition);
+            if (!dragActive &&
+                Vector2.Distance(Input.mousePosition, dragStartPos) >= DragThresholdPx)
+                dragActive = true;
+            if (dragActive) SetDragTarget(Input.mousePosition);
         }
         else if (dragMoving && Input.GetMouseButtonUp(0))
         {
@@ -671,6 +685,7 @@ public class Game : MonoBehaviour
     void EndDrag()
     {
         dragMoving = false;
+        dragActive = false;
         dragFingerId = -1;
         destination = null;   // stop on release
         destMarker.gameObject.SetActive(false);
