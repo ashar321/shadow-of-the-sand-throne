@@ -19,7 +19,7 @@ public class Game : MonoBehaviour
     Transform thief;
     Transform destMarker;
     LineRenderer warningRing;
-    readonly List<Mesh> shadowMeshes = new List<Mesh>();
+    readonly List<Transform> shadowQuads = new List<Transform>();
     Vector2[][] shadowPolys;               // current polygons: drawn AND collided
 
     // State
@@ -41,8 +41,8 @@ public class Game : MonoBehaviour
     Text overlaySub;
     Text overlayButtonText;
 
-    static readonly Color FloorColor = new Color(0.16f, 0.15f, 0.28f);
-    static readonly Color ShadowColor = new Color(0.05f, 0.03f, 0.12f, 0.92f);
+    static readonly Color FloorColor = new Color(0.24f, 0.22f, 0.40f);
+    static readonly Color ShadowColor = new Color(0.03f, 0.02f, 0.09f, 1f);
     static readonly Color PillarColor = new Color(0.62f, 0.60f, 0.72f);
     static readonly Color SafeColor = new Color(0.20f, 0.45f, 0.38f, 0.85f);
     static readonly Color ThiefColor = new Color(0.45f, 0.25f, 0.85f);
@@ -69,9 +69,10 @@ public class Game : MonoBehaviour
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.07f, 0.06f, 0.16f);
         float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
-        cam.orthographicSize = Mathf.Max(6.4f, (level.playfieldHalf.x + 0.35f) / aspect);
-        // Shift down so the playfield sits above the moon slider panel.
-        go.transform.position = new Vector3(0f, -0.85f, -10f);
+        // Fit playfield in middle ~75% of screen (HUD top, slider bottom).
+        float halfH = Mathf.Max(6.9f, (level.playfieldHalf.x + 0.35f) / aspect);
+        cam.orthographicSize = halfH;
+        go.transform.position = new Vector3(0f, -0.09f * halfH, -10f);
         if (go.GetComponent<AudioListener>() == null) go.AddComponent<AudioListener>();
     }
 
@@ -125,21 +126,16 @@ public class Game : MonoBehaviour
         var gem = Shape("Gem", quadSprite, GemColor, level.gemPos, Vector2.one * 0.62f, 1);
         gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
 
-        // Shadow meshes (one quad per pillar, vertices updated from polygons)
+        // Shadows: quad sprites exactly matching the collision polygon
+        // (rectangle: width 2*pillarRadius, length shadowLength, rotated to
+        // moon direction). SpriteRenderer rendering is guaranteed in builds,
+        // unlike a MeshRenderer with Sprites/Default (culled/stripped).
         shadowPolys = new Vector2[level.pillars.Length][];
-        var shadowMat = new Material(Shader.Find("Sprites/Default")) { color = ShadowColor };
         for (int i = 0; i < level.pillars.Length; i++)
         {
-            var go = new GameObject("Shadow" + i);
-            var mf = go.AddComponent<MeshFilter>();
-            var mr = go.AddComponent<MeshRenderer>();
-            mr.material = shadowMat;
-            mr.sortingOrder = -5;
-            var mesh = new Mesh { name = "ShadowMesh" + i };
-            mesh.vertices = new Vector3[4];
-            mesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
-            mf.mesh = mesh;
-            shadowMeshes.Add(mesh);
+            var q = Shape("Shadow" + i, quadSprite, ShadowColor, level.pillars[i],
+                          new Vector2(level.pillarRadius * 2f, level.shadowLength), -5);
+            shadowQuads.Add(q.transform);
         }
 
         // Pillars on top of their shadows
@@ -167,7 +163,8 @@ public class Game : MonoBehaviour
         // Warning ring while exposed
         var ringGo = new GameObject("WarningRing");
         warningRing = ringGo.AddComponent<LineRenderer>();
-        warningRing.material = new Material(Shader.Find("Sprites/Default"));
+        var ringShader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+        warningRing.material = new Material(ringShader);
         warningRing.widthMultiplier = 0.07f;
         warningRing.loop = true;
         warningRing.positionCount = 40;
@@ -217,15 +214,22 @@ public class Game : MonoBehaviour
         scaler.matchWidthOrHeight = 0.5f;
         canvasGo.AddComponent<GraphicRaycaster>();
 
-        // HUD (top, below safe area)
+        // HUD bar (top, below safe area) with background so text is readable
         float topInset = (Screen.height - Screen.safeArea.yMax) / Mathf.Max(1, Screen.height) * 1920f;
-        hudText = MakeText(canvasGo.transform, "", 44, Color.white,
-                           new Vector2(0f, 1f), new Vector2(1f, 1f),
-                           new Vector2(24f, -topInset - 110f), new Vector2(-24f, -topInset - 10f));
-        MakeText(canvasGo.transform, "Tap to move  -  stay in shadow!", 36,
+        var hudBar = new GameObject("HudBar");
+        hudBar.transform.SetParent(canvasGo.transform, false);
+        var hudImg = hudBar.AddComponent<Image>();
+        hudImg.sprite = quadSprite; hudImg.color = new Color(0.08f, 0.06f, 0.20f, 0.92f);
+        var hrt2 = hudImg.rectTransform;
+        hrt2.anchorMin = new Vector2(0f, 1f); hrt2.anchorMax = new Vector2(1f, 1f);
+        hrt2.offsetMin = new Vector2(0f, -topInset - 170f); hrt2.offsetMax = new Vector2(0f, -topInset);
+        hudText = MakeText(hudBar.transform, "", 46, Color.white,
+                           new Vector2(0f, 0.45f), new Vector2(1f, 1f),
+                           new Vector2(24f, 0f), new Vector2(-24f, 0f));
+        MakeText(hudBar.transform, "Tap to move - stay in shadow!", 38,
                  new Color(0.85f, 0.82f, 1f),
-                 new Vector2(0f, 1f), new Vector2(1f, 1f),
-                 new Vector2(24f, -topInset - 165f), new Vector2(-24f, -topInset - 110f));
+                 new Vector2(0f, 0f), new Vector2(1f, 0.45f),
+                 new Vector2(24f, 0f), new Vector2(-24f, 0f));
 
         // Moon slider panel (bottom, above safe area). Its Image raycasts,
         // so taps on it never move the thief.
@@ -233,23 +237,23 @@ public class Game : MonoBehaviour
         var panel = new GameObject("MoonPanel");
         panel.transform.SetParent(canvasGo.transform, false);
         var panelImg = panel.AddComponent<Image>();
-        panelImg.color = new Color(0.10f, 0.08f, 0.24f, 0.95f);
+        panelImg.sprite = quadSprite; panelImg.color = new Color(0.10f, 0.08f, 0.24f, 0.97f);
         var prt = panelImg.rectTransform;
         prt.anchorMin = new Vector2(0f, 0f);
         prt.anchorMax = new Vector2(1f, 0f);
         prt.offsetMin = new Vector2(0f, bottomInset);
-        prt.offsetMax = new Vector2(0f, bottomInset + 250f);
+        prt.offsetMax = new Vector2(0f, bottomInset + 340f);
 
         MakeText(panel.transform, "MOON SLIDER - drag to rotate shadows", 38, GoldColor,
                  new Vector2(0f, 1f), new Vector2(1f, 1f),
-                 new Vector2(0f, -70f), new Vector2(0f, -8f));
+                 new Vector2(0f, -80f), new Vector2(0f, -10f));
 
         moonSlider = BuildSlider(panel.transform);
         var srt = (RectTransform)moonSlider.transform;
         srt.anchorMin = new Vector2(0f, 0f);
         srt.anchorMax = new Vector2(1f, 0f);
-        srt.offsetMin = new Vector2(70f, 55f);
-        srt.offsetMax = new Vector2(-70f, 150f);
+        srt.offsetMin = new Vector2(60f, 70f);
+        srt.offsetMax = new Vector2(-60f, 230f);
         moonSlider.minValue = level.moonMinAngle;
         moonSlider.maxValue = level.moonMaxAngle;
         moonSlider.onValueChanged.AddListener(v => { moonAngle = v; UpdateShadows(); });
@@ -284,16 +288,16 @@ public class Game : MonoBehaviour
         var bg = new GameObject("Background");
         bg.transform.SetParent(go.transform, false);
         var bgImg = bg.AddComponent<Image>();
-        bgImg.color = new Color(0.25f, 0.22f, 0.45f);
-        Stretch(bgImg.rectTransform, 0f, 0.35f, 1f, 0.65f);
+        bgImg.sprite = quadSprite; bgImg.color = new Color(0.32f, 0.28f, 0.55f);
+        Stretch(bgImg.rectTransform, 0f, 0.30f, 1f, 0.70f);
 
         var fillArea = new GameObject("Fill Area");
         fillArea.transform.SetParent(go.transform, false);
-        Stretch((RectTransform)fillArea.transform, 0f, 0.35f, 1f, 0.65f);
+        Stretch((RectTransform)fillArea.transform, 0f, 0.30f, 1f, 0.70f);
         var fill = new GameObject("Fill");
         fill.transform.SetParent(fillArea.transform, false);
         var fillImg = fill.AddComponent<Image>();
-        fillImg.color = GoldColor;
+        fillImg.sprite = quadSprite; fillImg.color = GoldColor;
         Stretch(fillImg.rectTransform, 0f, 0f, 1f, 1f);
 
         var handleArea = new GameObject("Handle Slide Area");
@@ -302,9 +306,9 @@ public class Game : MonoBehaviour
         var handle = new GameObject("Handle");
         handle.transform.SetParent(handleArea.transform, false);
         var handleImg = handle.AddComponent<Image>();
-        handleImg.color = new Color(1f, 0.92f, 0.65f);
+        handleImg.sprite = circleSprite; handleImg.color = new Color(1f, 0.92f, 0.65f);
         var hrt = handleImg.rectTransform;
-        hrt.sizeDelta = new Vector2(84f, 84f);
+        hrt.sizeDelta = new Vector2(130f, 130f);
 
         slider.fillRect = fillImg.rectTransform;
         slider.handleRect = hrt;
@@ -326,7 +330,7 @@ public class Game : MonoBehaviour
         overlay = new GameObject("Overlay");
         overlay.transform.SetParent(parent, false);
         var img = overlay.AddComponent<Image>();
-        img.color = new Color(0.05f, 0.04f, 0.14f, 0.88f);
+        img.sprite = quadSprite; img.color = new Color(0.05f, 0.04f, 0.14f, 0.88f);
         Stretch(img.rectTransform, 0f, 0f, 1f, 1f);
 
         overlayTitle = MakeText(overlay.transform, "", 96, GoldColor,
@@ -339,7 +343,7 @@ public class Game : MonoBehaviour
         var btnGo = new GameObject("RetryButton");
         btnGo.transform.SetParent(overlay.transform, false);
         var btnImg = btnGo.AddComponent<Image>();
-        btnImg.color = GoldColor;
+        btnImg.sprite = quadSprite; btnImg.color = GoldColor;
         var brt = btnImg.rectTransform;
         brt.anchorMin = new Vector2(0.25f, 0.30f);
         brt.anchorMax = new Vector2(0.75f, 0.40f);
@@ -373,15 +377,14 @@ public class Game : MonoBehaviour
 
     void UpdateShadows()
     {
+        Vector2 dir = ShadowMath.Direction(moonAngle);
         for (int i = 0; i < level.pillars.Length; i++)
         {
-            var poly = ShadowMath.PillarShadowPolygon(
+            shadowPolys[i] = ShadowMath.PillarShadowPolygon(
                 level.pillars[i], level.pillarRadius, moonAngle, level.shadowLength);
-            shadowPolys[i] = poly;   // same polygon used for collision below
-            var verts = new Vector3[4];
-            for (int v = 0; v < 4; v++) verts[v] = new Vector3(poly[v].x, poly[v].y, 0f);
-            shadowMeshes[i].vertices = verts;
-            shadowMeshes[i].RecalculateBounds();
+            Vector2 mid = level.pillars[i] + dir * (level.shadowLength * 0.5f);
+            shadowQuads[i].position = new Vector3(mid.x, mid.y, 0f);
+            shadowQuads[i].rotation = Quaternion.Euler(0f, 0f, -moonAngle);
         }
     }
 

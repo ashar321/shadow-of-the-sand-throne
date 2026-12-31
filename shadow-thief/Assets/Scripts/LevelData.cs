@@ -9,9 +9,9 @@ using UnityEngine;
 public class LevelData : ScriptableObject
 {
     [Header("Layout")]
-    public Vector2 startPos = new Vector2(0f, -4.7f);
-    public Vector2 gemPos = new Vector2(0f, 4.7f);
-    public float safeRadius = 1.05f;          // start & gem platforms are always safe
+    public Vector2 startPos = new Vector2(0f, -4.35f);
+    public Vector2 gemPos = new Vector2(0f, 4.35f);
+    public float safeRadius = 0.8f;          // start & gem platforms are always safe
     public Vector2[] pillars = new Vector2[0];
     public float pillarRadius = 0.45f;
     public Vector2 playfieldHalf = new Vector2(2.8f, 5.6f);
