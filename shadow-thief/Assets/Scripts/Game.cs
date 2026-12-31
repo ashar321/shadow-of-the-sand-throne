@@ -36,6 +36,8 @@ public class Game : MonoBehaviour
     // UI
     Slider moonSlider;
     Text hudText;
+    RectTransform panelRect;
+    RectTransform hudRect;
     GameObject overlay;
     Text overlayTitle;
     Text overlaySub;
@@ -54,7 +56,10 @@ public class Game : MonoBehaviour
         level = LevelData.CreateTestLevel();
         BuildCamera();
         BuildWorld();
-        BuildUI();
+        UpdateShadows();
+        SyncThief();
+        try { BuildUI(); }
+        catch (System.Exception e) { Debug.LogException(e); }
         ResetLevel();
     }
 
@@ -177,12 +182,49 @@ public class Game : MonoBehaviour
         return Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
     }
 
+    // Every UI element is created WITH a RectTransform in the constructor.
+    // (Adding UI components to a plain GameObject and hoping Unity converts
+    // the Transform is how the previous build ended up with collapsed
+    // slider/HUD rects on device.)
+    static GameObject UIObject(string name, Transform parent)
+    {
+        var go = new GameObject(name, typeof(RectTransform));
+        go.transform.SetParent(parent, false);
+        return go;
+    }
+
+    static RectTransform Rect(GameObject go, Vector2 anchorMin, Vector2 anchorMax,
+                              Vector2 offsetMin, Vector2 offsetMax)
+    {
+        var rt = (RectTransform)go.transform;
+        rt.anchorMin = anchorMin;
+        rt.anchorMax = anchorMax;
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.offsetMin = offsetMin;
+        rt.offsetMax = offsetMax;
+        rt.localScale = Vector3.one;
+        return rt;
+    }
+
+    Image MakeImage(Transform parent, string name, Sprite sprite, Color color,
+                    Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax,
+                    bool raycast = false)
+    {
+        var go = UIObject(name, parent);
+        Rect(go, anchorMin, anchorMax, offsetMin, offsetMax);
+        var img = go.AddComponent<Image>();
+        img.sprite = sprite;
+        img.color = color;
+        img.raycastTarget = raycast;
+        return img;
+    }
+
     Text MakeText(Transform parent, string text, int size, Color color,
                   Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax,
                   TextAnchor align = TextAnchor.MiddleCenter)
     {
-        var go = new GameObject("Text");
-        go.transform.SetParent(parent, false);
+        var go = UIObject("Text", parent);
+        Rect(go, anchorMin, anchorMax, offsetMin, offsetMax);
         var t = go.AddComponent<Text>();
         t.font = UiFont();
         t.text = text;
@@ -190,9 +232,8 @@ public class Game : MonoBehaviour
         t.color = color;
         t.alignment = align;
         t.raycastTarget = false;
-        var rt = t.rectTransform;
-        rt.anchorMin = anchorMin; rt.anchorMax = anchorMax;
-        rt.offsetMin = offsetMin; rt.offsetMax = offsetMax;
+        t.horizontalOverflow = HorizontalWrapMode.Overflow;
+        t.verticalOverflow = VerticalWrapMode.Overflow;
         return t;
     }
 
@@ -205,60 +246,55 @@ public class Game : MonoBehaviour
             es.AddComponent<StandaloneInputModule>();
         }
 
-        var canvasGo = new GameObject("Canvas");
+        var canvasGo = new GameObject("Canvas", typeof(RectTransform));
         var canvas = canvasGo.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 10;
         var scaler = canvasGo.AddComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1080f, 1920f);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
         scaler.matchWidthOrHeight = 0.5f;
         canvasGo.AddComponent<GraphicRaycaster>();
 
-        // HUD bar (top, below safe area) with background so text is readable
-        float topInset = (Screen.height - Screen.safeArea.yMax) / Mathf.Max(1, Screen.height) * 1920f;
-        var hudBar = new GameObject("HudBar");
-        hudBar.transform.SetParent(canvasGo.transform, false);
+        // HUD bar: anchored top, stretch width, 150 tall. raycastTarget=false
+        // so it can never block taps.
+        var hudBar = UIObject("HudBar", canvasGo.transform);
+        hudRect = Rect(hudBar, new Vector2(0f, 1f), new Vector2(1f, 1f),
+                       new Vector2(0f, -150f), Vector2.zero);
         var hudImg = hudBar.AddComponent<Image>();
-        hudImg.sprite = quadSprite; hudImg.color = new Color(0.08f, 0.06f, 0.20f, 0.92f);
-        var hrt2 = hudImg.rectTransform;
-        hrt2.anchorMin = new Vector2(0f, 1f); hrt2.anchorMax = new Vector2(1f, 1f);
-        hrt2.offsetMin = new Vector2(0f, -topInset - 170f); hrt2.offsetMax = new Vector2(0f, -topInset);
-        hudText = MakeText(hudBar.transform, "", 46, Color.white,
-                           new Vector2(0f, 0.45f), new Vector2(1f, 1f),
-                           new Vector2(24f, 0f), new Vector2(-24f, 0f));
+        hudImg.sprite = quadSprite;
+        hudImg.color = new Color(0.08f, 0.06f, 0.20f, 0.92f);
+        hudImg.raycastTarget = false;
+        hudText = MakeText(hudBar.transform, "Moves 0   Time 0.0s   Moon 0 deg", 44, Color.white,
+                           new Vector2(0f, 0.5f), new Vector2(1f, 1f),
+                           new Vector2(16f, 0f), new Vector2(-16f, 0f));
         MakeText(hudBar.transform, "Tap to move - stay in shadow!", 38,
                  new Color(0.85f, 0.82f, 1f),
-                 new Vector2(0f, 0f), new Vector2(1f, 0.45f),
-                 new Vector2(24f, 0f), new Vector2(-24f, 0f));
+                 new Vector2(0f, 0f), new Vector2(1f, 0.5f),
+                 new Vector2(16f, 0f), new Vector2(-16f, 0f));
 
-        // Moon slider panel (bottom, above safe area). Its Image raycasts,
-        // so taps on it never move the thief.
-        float bottomInset = Screen.safeArea.yMin / Mathf.Max(1, Screen.height) * 1920f;
-        var panel = new GameObject("MoonPanel");
-        panel.transform.SetParent(canvasGo.transform, false);
+        // Moon panel: anchored bottom, stretch width, 360 tall, raycast off.
+        var panel = UIObject("MoonPanel", canvasGo.transform);
+        panelRect = Rect(panel, new Vector2(0f, 0f), new Vector2(1f, 0f),
+                         Vector2.zero, new Vector2(0f, 360f));
         var panelImg = panel.AddComponent<Image>();
-        panelImg.sprite = quadSprite; panelImg.color = new Color(0.10f, 0.08f, 0.24f, 0.97f);
-        var prt = panelImg.rectTransform;
-        prt.anchorMin = new Vector2(0f, 0f);
-        prt.anchorMax = new Vector2(1f, 0f);
-        prt.offsetMin = new Vector2(0f, bottomInset);
-        prt.offsetMax = new Vector2(0f, bottomInset + 340f);
+        panelImg.sprite = quadSprite;
+        panelImg.color = new Color(0.10f, 0.08f, 0.24f, 0.97f);
+        panelImg.raycastTarget = false;
 
-        MakeText(panel.transform, "MOON SLIDER - drag to rotate shadows", 38, GoldColor,
+        MakeText(panel.transform, "MOON SLIDER - drag to rotate shadows", 40, GoldColor,
                  new Vector2(0f, 1f), new Vector2(1f, 1f),
-                 new Vector2(0f, -80f), new Vector2(0f, -10f));
+                 new Vector2(0f, -76f), new Vector2(0f, -8f));
 
         moonSlider = BuildSlider(panel.transform);
-        var srt = (RectTransform)moonSlider.transform;
-        srt.anchorMin = new Vector2(0f, 0f);
-        srt.anchorMax = new Vector2(1f, 0f);
-        srt.offsetMin = new Vector2(60f, 70f);
-        srt.offsetMax = new Vector2(-60f, 230f);
+        Rect(moonSlider.gameObject, new Vector2(0f, 0f), new Vector2(1f, 0f),
+             new Vector2(0f, 30f), new Vector2(0f, 270f));
         moonSlider.minValue = level.moonMinAngle;
         moonSlider.maxValue = level.moonMaxAngle;
+        moonSlider.SetValueWithoutNotify(level.moonStartAngle);
         moonSlider.onValueChanged.AddListener(v => { moonAngle = v; UpdateShadows(); });
 
-        // Count one moon move per drag + release that actually changed angle.
         var trigger = moonSlider.gameObject.AddComponent<EventTrigger>();
         var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
         down.callback.AddListener(_ =>
@@ -281,39 +317,45 @@ public class Game : MonoBehaviour
 
     Slider BuildSlider(Transform parent)
     {
-        var go = new GameObject("MoonSlider");
-        go.transform.SetParent(parent, false);
+        var go = UIObject("MoonSlider", parent);
         var slider = go.AddComponent<Slider>();
+        slider.transition = Selectable.Transition.None;
+        slider.direction = Slider.Direction.LeftToRight;
 
-        var bg = new GameObject("Background");
-        bg.transform.SetParent(go.transform, false);
-        var bgImg = bg.AddComponent<Image>();
-        bgImg.sprite = quadSprite; bgImg.color = new Color(0.32f, 0.28f, 0.55f);
-        Stretch(bgImg.rectTransform, 0f, 0.30f, 1f, 0.70f);
+        // Track: full width minus 60px margins, 36 tall, centred vertically.
+        var bgImg = MakeImage(go.transform, "Background", quadSprite,
+                              new Color(0.32f, 0.28f, 0.55f),
+                              new Vector2(0f, 0.5f), new Vector2(1f, 0.5f),
+                              new Vector2(60f, -18f), new Vector2(-60f, 18f),
+                              raycast: true);
 
-        var fillArea = new GameObject("Fill Area");
-        fillArea.transform.SetParent(go.transform, false);
-        Stretch((RectTransform)fillArea.transform, 0f, 0.30f, 1f, 0.70f);
-        var fill = new GameObject("Fill");
-        fill.transform.SetParent(fillArea.transform, false);
-        var fillImg = fill.AddComponent<Image>();
-        fillImg.sprite = quadSprite; fillImg.color = GoldColor;
-        Stretch(fillImg.rectTransform, 0f, 0f, 1f, 1f);
+        // Fill area matches the track; Slider drives Fill's anchorMax.x.
+        var fillArea = UIObject("Fill Area", go.transform);
+        Rect(fillArea, new Vector2(0f, 0.5f), new Vector2(1f, 0.5f),
+             new Vector2(60f, -18f), new Vector2(-60f, 18f));
+        var fillImg = MakeImage(fillArea.transform, "Fill", quadSprite, GoldColor,
+                                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
 
-        var handleArea = new GameObject("Handle Slide Area");
-        handleArea.transform.SetParent(go.transform, false);
-        Stretch((RectTransform)handleArea.transform, 0f, 0f, 1f, 1f);
-        var handle = new GameObject("Handle");
-        handle.transform.SetParent(handleArea.transform, false);
+        // Handle area: 120 tall band; handle is 120 wide, height from area
+        // (Slider stretches handle anchors vertically, so sizeDelta.y = 0).
+        var handleArea = UIObject("Handle Slide Area", go.transform);
+        Rect(handleArea, new Vector2(0f, 0.5f), new Vector2(1f, 0.5f),
+             new Vector2(60f, -60f), new Vector2(-60f, 60f));
+        var handle = UIObject("Handle", handleArea.transform);
+        var hrt = (RectTransform)handle.transform;
+        hrt.anchorMin = new Vector2(0.5f, 0f);
+        hrt.anchorMax = new Vector2(0.5f, 1f);
+        hrt.pivot = new Vector2(0.5f, 0.5f);
+        hrt.sizeDelta = new Vector2(120f, 0f);
+        hrt.anchoredPosition = Vector2.zero;
         var handleImg = handle.AddComponent<Image>();
-        handleImg.sprite = circleSprite; handleImg.color = new Color(1f, 0.92f, 0.65f);
-        var hrt = handleImg.rectTransform;
-        hrt.sizeDelta = new Vector2(130f, 130f);
+        handleImg.sprite = circleSprite;
+        handleImg.color = new Color(1f, 0.92f, 0.65f);
+        handleImg.raycastTarget = true;
 
         slider.fillRect = fillImg.rectTransform;
         slider.handleRect = hrt;
         slider.targetGraphic = handleImg;
-        slider.direction = Slider.Direction.LeftToRight;
         return slider;
     }
 
@@ -327,8 +369,7 @@ public class Game : MonoBehaviour
 
     void BuildOverlay(Transform parent)
     {
-        overlay = new GameObject("Overlay");
-        overlay.transform.SetParent(parent, false);
+        overlay = UIObject("Overlay", parent);
         var img = overlay.AddComponent<Image>();
         img.sprite = quadSprite; img.color = new Color(0.05f, 0.04f, 0.14f, 0.88f);
         Stretch(img.rectTransform, 0f, 0f, 1f, 1f);
@@ -340,10 +381,9 @@ public class Game : MonoBehaviour
                               new Vector2(0f, 0.45f), new Vector2(1f, 0.55f),
                               Vector2.zero, Vector2.zero);
 
-        var btnGo = new GameObject("RetryButton");
-        btnGo.transform.SetParent(overlay.transform, false);
+        var btnGo = UIObject("RetryButton", overlay.transform);
         var btnImg = btnGo.AddComponent<Image>();
-        btnImg.sprite = quadSprite; btnImg.color = GoldColor;
+        btnImg.sprite = quadSprite; btnImg.color = GoldColor; btnImg.raycastTarget = true;
         var brt = btnImg.rectTransform;
         brt.anchorMin = new Vector2(0.25f, 0.30f);
         brt.anchorMax = new Vector2(0.75f, 0.40f);
@@ -412,11 +452,31 @@ public class Game : MonoBehaviour
 
     void HandleTap()
     {
-        if (!Input.GetMouseButtonDown(0)) return;
-        // Taps on UI (slider, overlay, buttons) never move the thief.
-        if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
-            return;
-        Vector3 world = cam.ScreenToWorldPoint(Input.mousePosition);
+        Vector2 screenPos;
+        int pointerId = -1;
+        if (Input.touchCount > 0)
+        {
+            var touch = Input.GetTouch(0);
+            if (touch.phase != TouchPhase.Began) return;
+            screenPos = touch.position;
+            pointerId = touch.fingerId;
+        }
+        else if (Input.GetMouseButtonDown(0))
+        {
+            screenPos = Input.mousePosition;
+        }
+        else return;
+
+        // Taps on the moon panel / HUD never move the thief. Checked
+        // geometrically (reliable) plus via the EventSystem.
+        if (panelRect != null &&
+            RectTransformUtility.RectangleContainsScreenPoint(panelRect, screenPos)) return;
+        if (hudRect != null &&
+            RectTransformUtility.RectangleContainsScreenPoint(hudRect, screenPos)) return;
+        if (EventSystem.current != null &&
+            EventSystem.current.IsPointerOverGameObject(pointerId)) return;
+
+        Vector3 world = cam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 10f));
         var target = new Vector2(
             Mathf.Clamp(world.x, -level.playfieldHalf.x, level.playfieldHalf.x),
             Mathf.Clamp(world.y, -level.playfieldHalf.y, level.playfieldHalf.y));
@@ -489,6 +549,7 @@ public class Game : MonoBehaviour
 
     void ShowOverlay(string title, string sub, string button)
     {
+        if (overlay == null) return;
         overlayTitle.text = title;
         overlaySub.text = sub;
         overlayButtonText.text = button;
@@ -498,6 +559,7 @@ public class Game : MonoBehaviour
 
     void UpdateHud()
     {
+        if (hudText == null) return;
         hudText.text = "Moves " + moonMoves +
                        "    Time " + elapsed.ToString("0.0") + "s" +
                        "    Moon " + Mathf.RoundToInt(moonAngle) + " deg";
