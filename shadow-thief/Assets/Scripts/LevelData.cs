@@ -27,12 +27,23 @@ public class LevelData : ScriptableObject
     public float thiefRadius = 0.28f;
     public float exposureLimit = 0.5f;        // seconds in light before caught
 
+    [Header("Guard (Step 2)")]
+    public Vector2[] guardWaypoints = new Vector2[0];
+    public float guardSpeed = 1.5f;           // units per second
+    public float guardWaitTime = 1f;          // seconds waited at each waypoint
+    public float guardRadius = 0.34f;
+    public float guardTorchAngle = 60f;       // full cone angle, degrees
+    public float guardTorchRange = 3f;        // units
+
     [Header("Stars (used from Step 3)")]
     public int starMoonMoves = 3;
     public float starTimeSeconds = 45f;
 
-    /// <summary>Step 1 test level. Verified solvable with a pure-shadow route
-    /// (grid BFS over position x moon angle) and with short light dashes.</summary>
+    /// <summary>Test level. Step 1: verified solvable with a pure-shadow
+    /// route (grid BFS over position x moon angle). Step 2 adds a guard
+    /// patrolling horizontally across the middle; re-verified solvable
+    /// with guard timing in the search (wait for the patrol gap / use
+    /// pillar line-of-sight blocks).</summary>
     public static LevelData CreateTestLevel()
     {
         var level = CreateInstance<LevelData>();
@@ -44,6 +55,13 @@ public class LevelData : ScriptableObject
             new Vector2(-1.6f, -0.2f),
             new Vector2( 1.6f,  1.4f),
             new Vector2(-1.2f,  3.0f)
+        };
+        // Guard patrols across the middle, pausing 1s at each end facing
+        // outward, which opens a safe crossing window behind him.
+        level.guardWaypoints = new[]
+        {
+            new Vector2( 1.9f, 0.6f),
+            new Vector2(-1.9f, 0.6f)
         };
         return level;
     }

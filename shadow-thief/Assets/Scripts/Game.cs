@@ -4,8 +4,8 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// Shadow Thief - STEP 1 ONLY: shadows + movement.
-/// Placeholder shapes, flat top-down, portrait. No guard / shop / ads / art yet.
+/// Shadow Thief - STEP 2: shadows + drag movement + guard + invisible moon drag.
+/// Placeholder shapes, flat top-down, portrait. No shop / ads / art yet.
 /// Core rule: thief is safe only inside a pillar shadow polygon (the same
 /// polygon that is drawn) or on the start/gem platforms. In light for more
 /// than LevelData.exposureLimit seconds = caught.
@@ -17,6 +17,8 @@ public class Game : MonoBehaviour
 
     // World objects
     Transform thief;
+    Transform guard;
+    Transform torchCone;
     Transform destMarker;
     LineRenderer warningRing;
     readonly List<Transform> shadowQuads = new List<Transform>();
@@ -30,13 +32,20 @@ public class Game : MonoBehaviour
     float elapsed;
     int moonMoves;
     bool finished;                          // win or caught overlay shown
-    float sliderDragStartValue;
-    bool sliderDragging;
+    float moonDragStartAngle;
+    float moonDragStartX;
+    bool moonDragging;
+    int moonFingerId = -2;
+    Vector2 guardPos;
+    Vector2 guardFacing = Vector2.right;
+    int guardWaypoint;
+    float guardWaitTimer;
     bool dragMoving;
     int dragFingerId = -1;
 
     // UI
-    Slider moonSlider;
+    RectTransform moonIcon;
+    Image moonGlow;
     Text hudText;
     RectTransform panelRect;
     RectTransform hudRect;
@@ -103,7 +112,29 @@ public class Game : MonoBehaviour
         return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
     }
 
-    Sprite circleSprite, quadSprite;
+    static Sprite MakeConeSprite()
+    {
+        const int size = 256;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var pixels = new Color32[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = (x - size / 2f) / (size / 2f);
+            float dy = (y - size / 2f) / (size / 2f);
+            float r = Mathf.Sqrt(dx * dx + dy * dy);
+            float ang = Mathf.Atan2(Mathf.Abs(dx), dy) * Mathf.Rad2Deg;
+            float a = 0f;
+            if (r <= 1f && dy > 0f && ang <= 30f)
+                a = Mathf.Clamp01((30f - ang) / 6f) * Mathf.Clamp01((1f - r) / 0.15f);
+            pixels[y * size + x] = new Color32(255, 255, 255, (byte)(a * 255f));
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
+    }
+
+    Sprite circleSprite, quadSprite, coneSprite;
 
     GameObject Shape(string name, Sprite sprite, Color color, Vector2 pos, Vector2 scale, int sorting)
     {
@@ -166,6 +197,21 @@ public class Game : MonoBehaviour
                          new Vector2(0.85f, 0.28f), 4);
         mask.transform.SetParent(thief, false);
         mask.transform.localPosition = new Vector3(0f, 0.25f, 0f);
+
+        // Guard (red placeholder) + torch cone fan sprite. The cone sprite
+        // is a 60-degree fan (apex at centre, pointing +Y); scaled to
+        // 2*range and centred on the guard, rotated to facing.
+        coneSprite = MakeConeSprite();
+        torchCone = Shape("TorchCone", coneSprite,
+                          new Color(1f, 0.85f, 0.35f, 0.30f), Vector2.zero,
+                          Vector2.one * level.guardTorchRange * 2f, -3).transform;
+        guard = Shape("Guard", circleSprite, new Color(0.85f, 0.20f, 0.20f),
+                      level.guardWaypoints[0],
+                      Vector2.one * level.guardRadius * 2f, 3).transform;
+        var cap = Shape("GuardCap", quadSprite, new Color(0.55f, 0.08f, 0.08f),
+                        Vector2.zero, new Vector2(0.95f, 0.32f), 4);
+        cap.transform.SetParent(guard, false);
+        cap.transform.localPosition = new Vector3(0f, 0.42f, 0f);
 
         // Warning ring while exposed
         var ringGo = new GameObject("WarningRing");
@@ -276,89 +322,60 @@ public class Game : MonoBehaviour
                  new Vector2(0f, 0f), new Vector2(1f, 0.5f),
                  new Vector2(16f, 0f), new Vector2(-16f, 0f));
 
-        // Moon panel: anchored bottom, stretch width, 360 tall, raycast off.
-        var panel = UIObject("MoonPanel", canvasGo.transform);
+        // Invisible moon-drag zone: no visible slider bar/panel. Only a
+        // faint dotted arc, a glowing crescent that travels along it, and
+        // a hint. Dragging horizontally anywhere in this bottom zone
+        // rotates the moon (handled in HandleDrag, not by a Slider).
+        var panel = UIObject("MoonZone", canvasGo.transform);
         panelRect = Rect(panel, new Vector2(0f, 0f), new Vector2(1f, 0f),
                          Vector2.zero, new Vector2(0f, 360f));
         var panelImg = panel.AddComponent<Image>();
         panelImg.sprite = quadSprite;
-        panelImg.color = new Color(0.10f, 0.08f, 0.24f, 0.97f);
+        panelImg.color = new Color(0.10f, 0.08f, 0.24f, 0.35f);
         panelImg.raycastTarget = false;
 
-        MakeText(panel.transform, "MOON SLIDER - drag to rotate shadows", 40, GoldColor,
+        MakeText(panel.transform, "<   drag to move moon   >", 40,
+                 new Color(0.95f, 0.85f, 0.55f, 0.85f),
                  new Vector2(0f, 1f), new Vector2(1f, 1f),
-                 new Vector2(0f, -76f), new Vector2(0f, -8f));
+                 new Vector2(0f, -72f), new Vector2(0f, -8f));
 
-        moonSlider = BuildSlider(panel.transform);
-        Rect(moonSlider.gameObject, new Vector2(0f, 0f), new Vector2(1f, 0f),
-             new Vector2(0f, 30f), new Vector2(0f, 270f));
-        moonSlider.minValue = level.moonMinAngle;
-        moonSlider.maxValue = level.moonMaxAngle;
-        moonSlider.SetValueWithoutNotify(level.moonStartAngle);
-        moonSlider.onValueChanged.AddListener(v => { moonAngle = v; UpdateShadows(); });
+        // Faint dotted arc the crescent travels along.
+        for (int i = 0; i <= 14; i++)
+        {
+            float t = -1f + i * (2f / 14f);
+            var dot = MakeImage(panel.transform, "ArcDot", circleSprite,
+                                new Color(1f, 0.90f, 0.60f, 0.35f),
+                                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                                Vector2.zero, Vector2.zero);
+            dot.rectTransform.sizeDelta = new Vector2(12f, 12f);
+            dot.rectTransform.anchoredPosition = new Vector2(
+                t * 420f, 120f + 70f * (1f - t * t));
+        }
 
-        var trigger = moonSlider.gameObject.AddComponent<EventTrigger>();
-        var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
-        down.callback.AddListener(_ =>
-        {
-            sliderDragging = true;
-            sliderDragStartValue = moonSlider.value;
-        });
-        var up = new EventTrigger.Entry { eventID = EventTriggerType.PointerUp };
-        up.callback.AddListener(_ =>
-        {
-            if (sliderDragging && Mathf.Abs(moonSlider.value - sliderDragStartValue) > 0.5f)
-                moonMoves++;
-            sliderDragging = false;
-        });
-        trigger.triggers.Add(down);
-        trigger.triggers.Add(up);
+        // Glowing crescent: glow disc + gold disc + dark offset cut-out.
+        var iconGo = UIObject("MoonIcon", panel.transform);
+        moonIcon = (RectTransform)iconGo.transform;
+        moonIcon.anchorMin = new Vector2(0.5f, 0f);
+        moonIcon.anchorMax = new Vector2(0.5f, 0f);
+        moonIcon.pivot = new Vector2(0.5f, 0.5f);
+        moonIcon.sizeDelta = new Vector2(180f, 180f);
+        moonGlow = MakeImage(iconGo.transform, "MoonGlow", circleSprite,
+                             new Color(1f, 0.85f, 0.40f, 0.28f),
+                             Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+        var moonDisc = MakeImage(iconGo.transform, "MoonDisc", circleSprite,
+                                 new Color(1f, 0.88f, 0.50f, 1f),
+                                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                                 Vector2.zero, Vector2.zero);
+        moonDisc.rectTransform.sizeDelta = new Vector2(104f, 104f);
+        var moonCut = MakeImage(iconGo.transform, "MoonCut", circleSprite,
+                                new Color(0.10f, 0.08f, 0.24f, 1f),
+                                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                                Vector2.zero, Vector2.zero);
+        moonCut.rectTransform.sizeDelta = new Vector2(92f, 92f);
+        moonCut.rectTransform.anchoredPosition = new Vector2(30f, 14f);
+        UpdateMoonIcon();
 
         BuildOverlay(canvasGo.transform);
-    }
-
-    Slider BuildSlider(Transform parent)
-    {
-        var go = UIObject("MoonSlider", parent);
-        var slider = go.AddComponent<Slider>();
-        slider.transition = Selectable.Transition.None;
-        slider.direction = Slider.Direction.LeftToRight;
-
-        // Track: full width minus 60px margins, 36 tall, centred vertically.
-        var bgImg = MakeImage(go.transform, "Background", quadSprite,
-                              new Color(0.32f, 0.28f, 0.55f),
-                              new Vector2(0f, 0.5f), new Vector2(1f, 0.5f),
-                              new Vector2(60f, -18f), new Vector2(-60f, 18f),
-                              raycast: true);
-
-        // Fill area matches the track; Slider drives Fill's anchorMax.x.
-        var fillArea = UIObject("Fill Area", go.transform);
-        Rect(fillArea, new Vector2(0f, 0.5f), new Vector2(1f, 0.5f),
-             new Vector2(60f, -18f), new Vector2(-60f, 18f));
-        var fillImg = MakeImage(fillArea.transform, "Fill", quadSprite, GoldColor,
-                                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-
-        // Handle area: 120 tall band; handle is 120 wide, height from area
-        // (Slider stretches handle anchors vertically, so sizeDelta.y = 0).
-        var handleArea = UIObject("Handle Slide Area", go.transform);
-        Rect(handleArea, new Vector2(0f, 0.5f), new Vector2(1f, 0.5f),
-             new Vector2(60f, -60f), new Vector2(-60f, 60f));
-        var handle = UIObject("Handle", handleArea.transform);
-        var hrt = (RectTransform)handle.transform;
-        hrt.anchorMin = new Vector2(0.5f, 0f);
-        hrt.anchorMax = new Vector2(0.5f, 1f);
-        hrt.pivot = new Vector2(0.5f, 0.5f);
-        hrt.sizeDelta = new Vector2(120f, 0f);
-        hrt.anchoredPosition = Vector2.zero;
-        var handleImg = handle.AddComponent<Image>();
-        handleImg.sprite = circleSprite;
-        handleImg.color = new Color(1f, 0.92f, 0.65f);
-        handleImg.raycastTarget = true;
-
-        slider.fillRect = fillImg.rectTransform;
-        slider.handleRect = hrt;
-        slider.targetGraphic = handleImg;
-        return slider;
     }
 
     static void Stretch(RectTransform rt, float minX, float minY, float maxX, float maxY)
@@ -413,7 +430,13 @@ public class Game : MonoBehaviour
         elapsed = 0f;
         moonMoves = 0;
         finished = false;
-        if (moonSlider != null) moonSlider.SetValueWithoutNotify(moonAngle);
+        moonDragging = false;
+        moonFingerId = -2;
+        guardPos = level.guardWaypoints[0];
+        guardWaypoint = 1 % level.guardWaypoints.Length;
+        guardWaitTimer = 0f;
+        guardFacing = (level.guardWaypoints[guardWaypoint] - guardPos).normalized;
+        SyncGuard();
         if (overlay != null) overlay.SetActive(false);
         UpdateShadows();
         SyncThief();
@@ -430,6 +453,64 @@ public class Game : MonoBehaviour
             shadowQuads[i].position = new Vector3(mid.x, mid.y, 0f);
             shadowQuads[i].rotation = Quaternion.Euler(0f, 0f, -moonAngle);
         }
+        UpdateMoonIcon();
+    }
+
+    void UpdateMoonIcon()
+    {
+        if (moonIcon == null) return;
+        float t = Mathf.Clamp(moonAngle / 70f, -1f, 1f);
+        moonIcon.anchoredPosition = new Vector2(t * 420f, 120f + 70f * (1f - t * t));
+    }
+
+    void SyncGuard()
+    {
+        if (guard == null) return;
+        guard.position = new Vector3(guardPos.x, guardPos.y, 0f);
+        torchCone.position = new Vector3(guardPos.x, guardPos.y, 0f);
+        float ang = Mathf.Atan2(guardFacing.x, guardFacing.y) * Mathf.Rad2Deg;
+        torchCone.rotation = Quaternion.Euler(0f, 0f, -ang);
+    }
+
+    void UpdateGuard()
+    {
+        if (guardWaitTimer > 0f)
+        {
+            guardWaitTimer -= Time.deltaTime;
+            SyncGuard();
+            return;
+        }
+        Vector2 target = level.guardWaypoints[guardWaypoint];
+        Vector2 to = target - guardPos;
+        float step = level.guardSpeed * Time.deltaTime;
+        if (to.magnitude <= step)
+        {
+            guardPos = target;
+            guardWaitTimer = level.guardWaitTime;
+            guardWaypoint = (guardWaypoint + 1) % level.guardWaypoints.Length;
+        }
+        else
+        {
+            guardFacing = to.normalized;
+            guardPos += guardFacing * step;
+        }
+        SyncGuard();
+    }
+
+    bool TorchCatchesThief()
+    {
+        Vector2 to = thiefPos - guardPos;
+        if (to.magnitude > level.guardTorchRange || to.magnitude < 0.0001f) return false;
+        if (Vector2.Angle(guardFacing, to) > level.guardTorchAngle * 0.5f) return false;
+        // Pillar blocks line of sight: segment-circle test.
+        foreach (var pillar in level.pillars)
+        {
+            Vector2 ab = to;
+            float t = Mathf.Clamp01(Vector2.Dot(pillar - guardPos, ab) / ab.sqrMagnitude);
+            Vector2 closest = guardPos + ab * t;
+            if (Vector2.Distance(closest, pillar) < level.pillarRadius) return false;
+        }
+        return true;
     }
 
     bool IsSafe(Vector2 pos)
@@ -448,7 +529,13 @@ public class Game : MonoBehaviour
             elapsed += Time.deltaTime;
             HandleDrag();
             MoveThief();
+            UpdateGuard();
             CheckExposureAndWin();
+        }
+        if (moonGlow != null)
+        {
+            float pulse = 0.22f + 0.10f * (0.5f + 0.5f * Mathf.Sin(Time.time * 3f));
+            moonGlow.color = new Color(1f, 0.85f, 0.40f, pulse);
         }
         UpdateHud();
         UpdateWarningRing();
@@ -465,6 +552,21 @@ public class Game : MonoBehaviour
             for (int i = 0; i < Input.touchCount; i++)
             {
                 var touch = Input.GetTouch(i);
+                if (moonDragging && touch.fingerId == moonFingerId)
+                {
+                    if (touch.phase == TouchPhase.Moved ||
+                        touch.phase == TouchPhase.Stationary)
+                        DragMoon(touch.position.x);
+                    else if (touch.phase == TouchPhase.Ended ||
+                             touch.phase == TouchPhase.Canceled)
+                        EndMoonDrag();
+                    continue;
+                }
+                if (touch.phase == TouchPhase.Began && InMoonZone(touch.position))
+                {
+                    if (!moonDragging) BeginMoonDrag(touch.position.x, touch.fingerId);
+                    continue;
+                }
                 if (!dragMoving && touch.phase == TouchPhase.Began)
                 {
                     if (IsOnUi(touch.position, touch.fingerId)) continue;
@@ -485,8 +587,20 @@ public class Game : MonoBehaviour
             return;
         }
 
-        // Mouse fallback (editor / desktop testing): hold and drag.
-        if (Input.GetMouseButtonDown(0) && !IsOnUi(Input.mousePosition, -1))
+        // Mouse fallback (editor / desktop testing).
+        if (Input.GetMouseButtonDown(0) && InMoonZone(Input.mousePosition))
+        {
+            BeginMoonDrag(Input.mousePosition.x, -1);
+        }
+        else if (moonDragging && Input.GetMouseButton(0))
+        {
+            DragMoon(Input.mousePosition.x);
+        }
+        else if (moonDragging && Input.GetMouseButtonUp(0))
+        {
+            EndMoonDrag();
+        }
+        else if (Input.GetMouseButtonDown(0) && !IsOnUi(Input.mousePosition, -1))
         {
             dragMoving = true;
             dragFingerId = -1;
@@ -502,11 +616,39 @@ public class Game : MonoBehaviour
         }
     }
 
+    bool InMoonZone(Vector2 screenPos)
+    {
+        return panelRect != null &&
+               RectTransformUtility.RectangleContainsScreenPoint(panelRect, screenPos);
+    }
+
+    void BeginMoonDrag(float screenX, int fingerId)
+    {
+        moonDragging = true;
+        moonFingerId = fingerId;
+        moonDragStartX = screenX;
+        moonDragStartAngle = moonAngle;
+    }
+
+    void DragMoon(float screenX)
+    {
+        // Full screen-width drag sweeps the whole -70..+70 range.
+        float delta = (screenX - moonDragStartX) / Mathf.Max(1f, Screen.width) * 140f;
+        moonAngle = Mathf.Clamp(moonDragStartAngle + delta,
+                                level.moonMinAngle, level.moonMaxAngle);
+        UpdateShadows();
+    }
+
+    void EndMoonDrag()
+    {
+        if (moonDragging && Mathf.Abs(moonAngle - moonDragStartAngle) > 0.5f)
+            moonMoves++;
+        moonDragging = false;
+        moonFingerId = -2;
+    }
+
     bool IsOnUi(Vector2 screenPos, int pointerId)
     {
-        if (sliderDragging) return true;
-        if (panelRect != null &&
-            RectTransformUtility.RectangleContainsScreenPoint(panelRect, screenPos)) return true;
         if (hudRect != null &&
             RectTransformUtility.RectangleContainsScreenPoint(hudRect, screenPos)) return true;
         if (EventSystem.current != null &&
@@ -584,6 +726,14 @@ public class Game : MonoBehaviour
             ShowOverlay("GEM STOLEN!",
                         "Time " + elapsed.ToString("0.0") + "s   Moon moves " + moonMoves,
                         "PLAY AGAIN");
+            return;
+        }
+        if (TorchCatchesThief())
+        {
+            finished = true;
+            ShowOverlay("CAUGHT!",
+                        "The guard's torch found you!",
+                        "RETRY");
             return;
         }
         if (IsSafe(thiefPos))
