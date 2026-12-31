@@ -32,6 +32,8 @@ public class Game : MonoBehaviour
     bool finished;                          // win or caught overlay shown
     float sliderDragStartValue;
     bool sliderDragging;
+    bool dragMoving;
+    int dragFingerId = -1;
 
     // UI
     Slider moonSlider;
@@ -269,7 +271,7 @@ public class Game : MonoBehaviour
         hudText = MakeText(hudBar.transform, "Moves 0   Time 0.0s   Moon 0 deg", 44, Color.white,
                            new Vector2(0f, 0.5f), new Vector2(1f, 1f),
                            new Vector2(16f, 0f), new Vector2(-16f, 0f));
-        MakeText(hudBar.transform, "Tap to move - stay in shadow!", 38,
+        MakeText(hudBar.transform, "Drag to move - stay in shadow!", 38,
                  new Color(0.85f, 0.82f, 1f),
                  new Vector2(0f, 0f), new Vector2(1f, 0.5f),
                  new Vector2(16f, 0f), new Vector2(-16f, 0f));
@@ -404,6 +406,8 @@ public class Game : MonoBehaviour
     {
         thiefPos = level.startPos;
         destination = null;
+        dragMoving = false;
+        dragFingerId = -1;
         moonAngle = level.moonStartAngle;
         exposureTimer = 0f;
         elapsed = 0f;
@@ -442,7 +446,7 @@ public class Game : MonoBehaviour
         if (!finished)
         {
             elapsed += Time.deltaTime;
-            HandleTap();
+            HandleDrag();
             MoveThief();
             CheckExposureAndWin();
         }
@@ -450,39 +454,84 @@ public class Game : MonoBehaviour
         UpdateWarningRing();
     }
 
-    void HandleTap()
+    // Modern drag gesture: touch anywhere on the playfield and drag;
+    // the thief follows the finger (target offset above the fingertip so
+    // the thief stays visible), stops on release. Drags that start on the
+    // moon panel / HUD / slider never move the thief.
+    void HandleDrag()
     {
-        Vector2 screenPos;
-        int pointerId = -1;
         if (Input.touchCount > 0)
         {
-            var touch = Input.GetTouch(0);
-            if (touch.phase != TouchPhase.Began) return;
-            screenPos = touch.position;
-            pointerId = touch.fingerId;
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                var touch = Input.GetTouch(i);
+                if (!dragMoving && touch.phase == TouchPhase.Began)
+                {
+                    if (IsOnUi(touch.position, touch.fingerId)) continue;
+                    dragMoving = true;
+                    dragFingerId = touch.fingerId;
+                    SetDragTarget(touch.position);
+                }
+                else if (dragMoving && touch.fingerId == dragFingerId)
+                {
+                    if (touch.phase == TouchPhase.Moved ||
+                        touch.phase == TouchPhase.Stationary)
+                        SetDragTarget(touch.position);
+                    else if (touch.phase == TouchPhase.Ended ||
+                             touch.phase == TouchPhase.Canceled)
+                        EndDrag();
+                }
+            }
+            return;
         }
-        else if (Input.GetMouseButtonDown(0))
+
+        // Mouse fallback (editor / desktop testing): hold and drag.
+        if (Input.GetMouseButtonDown(0) && !IsOnUi(Input.mousePosition, -1))
         {
-            screenPos = Input.mousePosition;
+            dragMoving = true;
+            dragFingerId = -1;
+            SetDragTarget(Input.mousePosition);
         }
-        else return;
+        else if (dragMoving && Input.GetMouseButton(0))
+        {
+            SetDragTarget(Input.mousePosition);
+        }
+        else if (dragMoving && Input.GetMouseButtonUp(0))
+        {
+            EndDrag();
+        }
+    }
 
-        // Taps on the moon panel / HUD never move the thief. Checked
-        // geometrically (reliable) plus via the EventSystem.
+    bool IsOnUi(Vector2 screenPos, int pointerId)
+    {
+        if (sliderDragging) return true;
         if (panelRect != null &&
-            RectTransformUtility.RectangleContainsScreenPoint(panelRect, screenPos)) return;
+            RectTransformUtility.RectangleContainsScreenPoint(panelRect, screenPos)) return true;
         if (hudRect != null &&
-            RectTransformUtility.RectangleContainsScreenPoint(hudRect, screenPos)) return;
+            RectTransformUtility.RectangleContainsScreenPoint(hudRect, screenPos)) return true;
         if (EventSystem.current != null &&
-            EventSystem.current.IsPointerOverGameObject(pointerId)) return;
+            EventSystem.current.IsPointerOverGameObject(pointerId)) return true;
+        return false;
+    }
 
+    void SetDragTarget(Vector2 screenPos)
+    {
         Vector3 world = cam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 10f));
+        // Offset above the fingertip so the thief is not hidden under it.
         var target = new Vector2(
             Mathf.Clamp(world.x, -level.playfieldHalf.x, level.playfieldHalf.x),
-            Mathf.Clamp(world.y, -level.playfieldHalf.y, level.playfieldHalf.y));
-        destination = target;   // a new tap simply redirects
+            Mathf.Clamp(world.y + 0.9f, -level.playfieldHalf.y, level.playfieldHalf.y));
+        destination = target;
         destMarker.position = new Vector3(target.x, target.y, 0f);
         destMarker.gameObject.SetActive(true);
+    }
+
+    void EndDrag()
+    {
+        dragMoving = false;
+        dragFingerId = -1;
+        destination = null;   // stop on release
+        destMarker.gameObject.SetActive(false);
     }
 
     void MoveThief()
@@ -490,11 +539,18 @@ public class Game : MonoBehaviour
         if (destination == null) return;
         Vector2 to = destination.Value - thiefPos;
         float step = level.moveSpeed * Time.deltaTime;
-        if (to.magnitude <= step)
+        if (to.magnitude <= Mathf.Max(step, 0.12f))
         {
-            thiefPos = destination.Value;
-            destination = null;
-            destMarker.gameObject.SetActive(false);
+            // Arrived (or within deadzone of the finger target): settle.
+            // While dragging, keep the destination so small finger moves
+            // resume movement smoothly; on release EndDrag clears it.
+            if (!dragMoving)
+            {
+                destination = null;
+                destMarker.gameObject.SetActive(false);
+            }
+            SyncThief();
+            return;
         }
         else
         {
