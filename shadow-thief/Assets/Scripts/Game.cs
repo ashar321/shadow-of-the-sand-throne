@@ -224,7 +224,10 @@ public class Game : MonoBehaviour
         var asset = Resources.Load<TextAsset>("Sprites/" + name);
         if (asset == null) return null;
         var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-        if (!tex.LoadImage(System.Convert.FromBase64String(asset.text))) return null;
+        string b64 = asset.text;
+        var part2 = Resources.Load<TextAsset>("Sprites/" + name + "2");
+        if (part2 != null) b64 += part2.text;
+        if (!tex.LoadImage(System.Convert.FromBase64String(b64))) return null;
         tex.wrapMode = name == "floor" ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
         tex.filterMode = FilterMode.Bilinear;
         return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
