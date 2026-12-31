@@ -17,7 +17,9 @@ public static class BuildScript
         PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64 | AndroidArchitecture.ARMv7;
         EditorUserBuildSettings.buildAppBundle = false;
 
-        string outDir = "build/Android";
+        // Project lives in unity/ subfolder; workflow uploads build/Android/*.apk
+        // from repo root, so write one level up from the project directory.
+        string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../../build/Android"));
         Directory.CreateDirectory(outDir);
         string apk = Path.Combine(outDir, "ShadowOfTheSandThrone.apk");
 
@@ -31,8 +33,11 @@ public static class BuildScript
         BuildReport report = BuildPipeline.BuildPlayer(options);
         if (report.summary.result != BuildResult.Succeeded)
         {
-            Debug.LogError("Android build failed: " + report.summary.result);
-            EditorApplication.Exit(1);
+            throw new System.Exception("Android build failed: " + report.summary.result);
+        }
+        if (!File.Exists(apk))
+        {
+            throw new System.Exception("Android build reported success but APK missing: " + apk);
         }
         Debug.Log("Android build succeeded: " + apk + " (" + report.summary.totalSize + " bytes)");
     }
