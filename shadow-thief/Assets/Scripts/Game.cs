@@ -494,9 +494,9 @@ public class Game : MonoBehaviour
         for (int i = 0; i < level.pillars.Length; i++)
         {
             shadowMeshes.Add(PolyMesh(new Vector2[4],
-                new Color(0.50f, 0.22f, 0.95f, 0.50f), -6, "ShadowEdge" + i));
+                new Color(0.78f, 0.28f, 1.00f, 1f), -6, "ShadowEdge" + i));
             shadowMeshes.Add(PolyMesh(new Vector2[4],
-                new Color(0.04f, 0.02f, 0.13f, 0.92f), -5, "Shadow" + i));
+                new Color(0.005f, 0.000f, 0.025f, 1f), -5, "Shadow" + i));
         }
         for (int i = 0; i < level.pillars.Length; i++)
         {
@@ -626,11 +626,11 @@ public class Game : MonoBehaviour
         hudImg.raycastTarget = false;
         hudText = MakeText(hudBar.transform, "LEVEL 1    STEAL THE GEM!", 44, Color.white,
                            new Vector2(0f, 0.5f), new Vector2(1f, 1f),
-                           new Vector2(16f, 0f), new Vector2(-16f, 0f));
-        hintText = MakeText(hudBar.transform, level.hintText, 38,
+                           new Vector2(16f, 0f), new Vector2(-150f, 0f));
+        hintText = MakeText(hudBar.transform, "Tap to move", 38,
                  new Color(0.85f, 0.82f, 1f),
                  new Vector2(0f, 0f), new Vector2(1f, 0.5f),
-                 new Vector2(16f, 0f), new Vector2(-16f, 0f));
+                 new Vector2(16f, 0f), new Vector2(-150f, 0f));
 
         // Invisible moon-drag zone: no visible slider bar/panel. Only a
         // faint dotted arc, a glowing crescent that travels along it, and
@@ -749,8 +749,8 @@ public class Game : MonoBehaviour
         prt.anchorMin = new Vector2(1f, 1f);
         prt.anchorMax = new Vector2(1f, 1f);
         prt.pivot = new Vector2(1f, 1f);
-        prt.anchoredPosition = new Vector2(-18f, -18f);
-        prt.sizeDelta = new Vector2(114f, 114f);
+        prt.anchoredPosition = new Vector2(-16f, -16f);
+        prt.sizeDelta = new Vector2(96f, 96f);
         var pBtn = pauseButtonObj.AddComponent<Button>();
         pBtn.targetGraphic = pImg;
         pBtn.onClick.AddListener(PauseGame);
@@ -978,7 +978,7 @@ public class Game : MonoBehaviour
         currentLevel = Mathf.Clamp(lvl, 1, TotalLevels);
         level = levels[currentLevel - 1];
         BuildLevelObjects();
-        if (hintText != null) hintText.text = level.hintText;
+        if (hintText != null) hintText.text = "Tap to move";
         ResetLevel();
         SetScreen(GameScreen.Playing);
     }
@@ -1043,7 +1043,11 @@ public class Game : MonoBehaviour
             c /= iso.Length;
             var edge = new Vector2[iso.Length];
             for (int k = 0; k < iso.Length; k++)
-                edge[k] = c + (iso[k] - c) * 1.07f + new Vector2(0f, 0.02f);
+            {
+                var outward = iso[k] - c;
+                if (outward.sqrMagnitude > 0.0001f) outward.Normalize();
+                edge[k] = iso[k] + outward * 0.085f;
+            }
             if (i * 2 + 1 < shadowMeshes.Count)
             {
                 SetPoly(shadowMeshes[i * 2], edge);
@@ -1436,8 +1440,7 @@ public class Game : MonoBehaviour
                        new string('\u2605', stars) + new string('\u2606', 3 - stars) +
                        "    STEAL THE GEM!";
         if (hintText != null)
-            hintText.text = level.hintText + "   Moves " + moonMoves +
-                            "  Time " + elapsed.ToString("0.0") + "s";
+            hintText.text = "Tap to move";
     }
 
     void UpdateWarningRing()
