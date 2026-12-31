@@ -1,0 +1,521 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+
+/// <summary>
+/// Shadow Thief - STEP 1 ONLY: shadows + movement.
+/// Placeholder shapes, flat top-down, portrait. No guard / shop / ads / art yet.
+/// Core rule: thief is safe only inside a pillar shadow polygon (the same
+/// polygon that is drawn) or on the start/gem platforms. In light for more
+/// than LevelData.exposureLimit seconds = caught.
+/// </summary>
+public class Game : MonoBehaviour
+{
+    LevelData level;
+    Camera cam;
+
+    // World objects
+    Transform thief;
+    Transform destMarker;
+    LineRenderer warningRing;
+    readonly List<Mesh> shadowMeshes = new List<Mesh>();
+    Vector2[][] shadowPolys;               // current polygons: drawn AND collided
+
+    // State
+    Vector2 thiefPos;
+    Vector2? destination;
+    float moonAngle;
+    float exposureTimer;
+    float elapsed;
+    int moonMoves;
+    bool finished;                          // win or caught overlay shown
+    float sliderDragStartValue;
+    bool sliderDragging;
+
+    // UI
+    Slider moonSlider;
+    Text hudText;
+    GameObject overlay;
+    Text overlayTitle;
+    Text overlaySub;
+    Text overlayButtonText;
+
+    static readonly Color FloorColor = new Color(0.16f, 0.15f, 0.28f);
+    static readonly Color ShadowColor = new Color(0.05f, 0.03f, 0.12f, 0.92f);
+    static readonly Color PillarColor = new Color(0.62f, 0.60f, 0.72f);
+    static readonly Color SafeColor = new Color(0.20f, 0.45f, 0.38f, 0.85f);
+    static readonly Color ThiefColor = new Color(0.45f, 0.25f, 0.85f);
+    static readonly Color GemColor = new Color(0.15f, 0.95f, 0.85f);
+    static readonly Color GoldColor = new Color(0.95f, 0.75f, 0.25f);
+
+    void Awake()
+    {
+        level = LevelData.CreateTestLevel();
+        BuildCamera();
+        BuildWorld();
+        BuildUI();
+        ResetLevel();
+    }
+
+    // ---------- construction ----------
+
+    void BuildCamera()
+    {
+        var go = new GameObject("Main Camera");
+        go.tag = "MainCamera";
+        cam = go.AddComponent<Camera>();
+        cam.orthographic = true;
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = new Color(0.07f, 0.06f, 0.16f);
+        float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
+        cam.orthographicSize = Mathf.Max(6.4f, (level.playfieldHalf.x + 0.35f) / aspect);
+        // Shift down so the playfield sits above the moon slider panel.
+        go.transform.position = new Vector3(0f, -0.85f, -10f);
+        if (go.GetComponent<AudioListener>() == null) go.AddComponent<AudioListener>();
+    }
+
+    static Sprite MakeSprite(bool circle)
+    {
+        const int size = 128;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        var pixels = new Color32[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float dx = (x - size / 2f) / (size / 2f);
+            float dy = (y - size / 2f) / (size / 2f);
+            bool inside = !circle || dx * dx + dy * dy <= 1f;
+            pixels[y * size + x] = inside
+                ? new Color32(255, 255, 255, 255)
+                : new Color32(255, 255, 255, 0);
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
+    }
+
+    Sprite circleSprite, quadSprite;
+
+    GameObject Shape(string name, Sprite sprite, Color color, Vector2 pos, Vector2 scale, int sorting)
+    {
+        var go = new GameObject(name);
+        go.transform.position = new Vector3(pos.x, pos.y, 0f);
+        go.transform.localScale = new Vector3(scale.x, scale.y, 1f);
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        sr.color = color;
+        sr.sortingOrder = sorting;
+        return go;
+    }
+
+    void BuildWorld()
+    {
+        circleSprite = MakeSprite(true);
+        quadSprite = MakeSprite(false);
+
+        Shape("Floor", quadSprite, FloorColor, Vector2.zero,
+              level.playfieldHalf * 2f, -10);
+        // Safe platforms
+        Shape("StartPlatform", circleSprite, SafeColor, level.startPos,
+              Vector2.one * level.safeRadius * 2f, -4);
+        Shape("GemPlatform", circleSprite, SafeColor, level.gemPos,
+              Vector2.one * level.safeRadius * 2f, -4);
+        // Gem (diamond = rotated square)
+        var gem = Shape("Gem", quadSprite, GemColor, level.gemPos, Vector2.one * 0.62f, 1);
+        gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
+
+        // Shadow meshes (one quad per pillar, vertices updated from polygons)
+        shadowPolys = new Vector2[level.pillars.Length][];
+        var shadowMat = new Material(Shader.Find("Sprites/Default")) { color = ShadowColor };
+        for (int i = 0; i < level.pillars.Length; i++)
+        {
+            var go = new GameObject("Shadow" + i);
+            var mf = go.AddComponent<MeshFilter>();
+            var mr = go.AddComponent<MeshRenderer>();
+            mr.material = shadowMat;
+            mr.sortingOrder = -5;
+            var mesh = new Mesh { name = "ShadowMesh" + i };
+            mesh.vertices = new Vector3[4];
+            mesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+            mf.mesh = mesh;
+            shadowMeshes.Add(mesh);
+        }
+
+        // Pillars on top of their shadows
+        for (int i = 0; i < level.pillars.Length; i++)
+        {
+            Shape("Pillar" + i, circleSprite, PillarColor, level.pillars[i],
+                  Vector2.one * level.pillarRadius * 2f, 0);
+            Shape("PillarTop" + i, circleSprite, new Color(0.78f, 0.76f, 0.88f),
+                  level.pillars[i], Vector2.one * level.pillarRadius * 1.25f, 1);
+        }
+
+        destMarker = Shape("Destination", circleSprite,
+                           new Color(1f, 1f, 1f, 0.55f), Vector2.zero,
+                           Vector2.one * 0.22f, 2).transform;
+        destMarker.gameObject.SetActive(false);
+
+        thief = Shape("Thief", circleSprite, ThiefColor, level.startPos,
+                      Vector2.one * level.thiefRadius * 2f, 3).transform;
+        // Mask stripe so the thief reads as a character, not a dot
+        var mask = Shape("ThiefMask", quadSprite, Color.black, Vector2.zero,
+                         new Vector2(0.85f, 0.28f), 4);
+        mask.transform.SetParent(thief, false);
+        mask.transform.localPosition = new Vector3(0f, 0.25f, 0f);
+
+        // Warning ring while exposed
+        var ringGo = new GameObject("WarningRing");
+        warningRing = ringGo.AddComponent<LineRenderer>();
+        warningRing.material = new Material(Shader.Find("Sprites/Default"));
+        warningRing.widthMultiplier = 0.07f;
+        warningRing.loop = true;
+        warningRing.positionCount = 40;
+        warningRing.sortingOrder = 5;
+        warningRing.enabled = false;
+    }
+
+    Font UiFont()
+    {
+        return Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+    }
+
+    Text MakeText(Transform parent, string text, int size, Color color,
+                  Vector2 anchorMin, Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax,
+                  TextAnchor align = TextAnchor.MiddleCenter)
+    {
+        var go = new GameObject("Text");
+        go.transform.SetParent(parent, false);
+        var t = go.AddComponent<Text>();
+        t.font = UiFont();
+        t.text = text;
+        t.fontSize = size;
+        t.color = color;
+        t.alignment = align;
+        t.raycastTarget = false;
+        var rt = t.rectTransform;
+        rt.anchorMin = anchorMin; rt.anchorMax = anchorMax;
+        rt.offsetMin = offsetMin; rt.offsetMax = offsetMax;
+        return t;
+    }
+
+    void BuildUI()
+    {
+        if (FindObjectOfType<EventSystem>() == null)
+        {
+            var es = new GameObject("EventSystem");
+            es.AddComponent<EventSystem>();
+            es.AddComponent<StandaloneInputModule>();
+        }
+
+        var canvasGo = new GameObject("Canvas");
+        var canvas = canvasGo.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        var scaler = canvasGo.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1080f, 1920f);
+        scaler.matchWidthOrHeight = 0.5f;
+        canvasGo.AddComponent<GraphicRaycaster>();
+
+        // HUD (top, below safe area)
+        float topInset = (Screen.height - Screen.safeArea.yMax) / Mathf.Max(1, Screen.height) * 1920f;
+        hudText = MakeText(canvasGo.transform, "", 44, Color.white,
+                           new Vector2(0f, 1f), new Vector2(1f, 1f),
+                           new Vector2(24f, -topInset - 110f), new Vector2(-24f, -topInset - 10f));
+        MakeText(canvasGo.transform, "Tap to move  -  stay in shadow!", 36,
+                 new Color(0.85f, 0.82f, 1f),
+                 new Vector2(0f, 1f), new Vector2(1f, 1f),
+                 new Vector2(24f, -topInset - 165f), new Vector2(-24f, -topInset - 110f));
+
+        // Moon slider panel (bottom, above safe area). Its Image raycasts,
+        // so taps on it never move the thief.
+        float bottomInset = Screen.safeArea.yMin / Mathf.Max(1, Screen.height) * 1920f;
+        var panel = new GameObject("MoonPanel");
+        panel.transform.SetParent(canvasGo.transform, false);
+        var panelImg = panel.AddComponent<Image>();
+        panelImg.color = new Color(0.10f, 0.08f, 0.24f, 0.95f);
+        var prt = panelImg.rectTransform;
+        prt.anchorMin = new Vector2(0f, 0f);
+        prt.anchorMax = new Vector2(1f, 0f);
+        prt.offsetMin = new Vector2(0f, bottomInset);
+        prt.offsetMax = new Vector2(0f, bottomInset + 250f);
+
+        MakeText(panel.transform, "MOON SLIDER - drag to rotate shadows", 38, GoldColor,
+                 new Vector2(0f, 1f), new Vector2(1f, 1f),
+                 new Vector2(0f, -70f), new Vector2(0f, -8f));
+
+        moonSlider = BuildSlider(panel.transform);
+        var srt = (RectTransform)moonSlider.transform;
+        srt.anchorMin = new Vector2(0f, 0f);
+        srt.anchorMax = new Vector2(1f, 0f);
+        srt.offsetMin = new Vector2(70f, 55f);
+        srt.offsetMax = new Vector2(-70f, 150f);
+        moonSlider.minValue = level.moonMinAngle;
+        moonSlider.maxValue = level.moonMaxAngle;
+        moonSlider.onValueChanged.AddListener(v => { moonAngle = v; UpdateShadows(); });
+
+        // Count one moon move per drag + release that actually changed angle.
+        var trigger = moonSlider.gameObject.AddComponent<EventTrigger>();
+        var down = new EventTrigger.Entry { eventID = EventTriggerType.PointerDown };
+        down.callback.AddListener(_ =>
+        {
+            sliderDragging = true;
+            sliderDragStartValue = moonSlider.value;
+        });
+        var up = new EventTrigger.Entry { eventID = EventTriggerType.PointerUp };
+        up.callback.AddListener(_ =>
+        {
+            if (sliderDragging && Mathf.Abs(moonSlider.value - sliderDragStartValue) > 0.5f)
+                moonMoves++;
+            sliderDragging = false;
+        });
+        trigger.triggers.Add(down);
+        trigger.triggers.Add(up);
+
+        BuildOverlay(canvasGo.transform);
+    }
+
+    Slider BuildSlider(Transform parent)
+    {
+        var go = new GameObject("MoonSlider");
+        go.transform.SetParent(parent, false);
+        var slider = go.AddComponent<Slider>();
+
+        var bg = new GameObject("Background");
+        bg.transform.SetParent(go.transform, false);
+        var bgImg = bg.AddComponent<Image>();
+        bgImg.color = new Color(0.25f, 0.22f, 0.45f);
+        Stretch(bgImg.rectTransform, 0f, 0.35f, 1f, 0.65f);
+
+        var fillArea = new GameObject("Fill Area");
+        fillArea.transform.SetParent(go.transform, false);
+        Stretch((RectTransform)fillArea.transform, 0f, 0.35f, 1f, 0.65f);
+        var fill = new GameObject("Fill");
+        fill.transform.SetParent(fillArea.transform, false);
+        var fillImg = fill.AddComponent<Image>();
+        fillImg.color = GoldColor;
+        Stretch(fillImg.rectTransform, 0f, 0f, 1f, 1f);
+
+        var handleArea = new GameObject("Handle Slide Area");
+        handleArea.transform.SetParent(go.transform, false);
+        Stretch((RectTransform)handleArea.transform, 0f, 0f, 1f, 1f);
+        var handle = new GameObject("Handle");
+        handle.transform.SetParent(handleArea.transform, false);
+        var handleImg = handle.AddComponent<Image>();
+        handleImg.color = new Color(1f, 0.92f, 0.65f);
+        var hrt = handleImg.rectTransform;
+        hrt.sizeDelta = new Vector2(84f, 84f);
+
+        slider.fillRect = fillImg.rectTransform;
+        slider.handleRect = hrt;
+        slider.targetGraphic = handleImg;
+        slider.direction = Slider.Direction.LeftToRight;
+        return slider;
+    }
+
+    static void Stretch(RectTransform rt, float minX, float minY, float maxX, float maxY)
+    {
+        rt.anchorMin = new Vector2(minX, minY);
+        rt.anchorMax = new Vector2(maxX, maxY);
+        rt.offsetMin = Vector2.zero;
+        rt.offsetMax = Vector2.zero;
+    }
+
+    void BuildOverlay(Transform parent)
+    {
+        overlay = new GameObject("Overlay");
+        overlay.transform.SetParent(parent, false);
+        var img = overlay.AddComponent<Image>();
+        img.color = new Color(0.05f, 0.04f, 0.14f, 0.88f);
+        Stretch(img.rectTransform, 0f, 0f, 1f, 1f);
+
+        overlayTitle = MakeText(overlay.transform, "", 96, GoldColor,
+                                new Vector2(0f, 0.55f), new Vector2(1f, 0.75f),
+                                Vector2.zero, Vector2.zero);
+        overlaySub = MakeText(overlay.transform, "", 44, Color.white,
+                              new Vector2(0f, 0.45f), new Vector2(1f, 0.55f),
+                              Vector2.zero, Vector2.zero);
+
+        var btnGo = new GameObject("RetryButton");
+        btnGo.transform.SetParent(overlay.transform, false);
+        var btnImg = btnGo.AddComponent<Image>();
+        btnImg.color = GoldColor;
+        var brt = btnImg.rectTransform;
+        brt.anchorMin = new Vector2(0.25f, 0.30f);
+        brt.anchorMax = new Vector2(0.75f, 0.40f);
+        brt.offsetMin = Vector2.zero;
+        brt.offsetMax = Vector2.zero;
+        var btn = btnGo.AddComponent<Button>();
+        btn.targetGraphic = btnImg;
+        btn.onClick.AddListener(ResetLevel);
+        overlayButtonText = MakeText(btnGo.transform, "RETRY", 56,
+                                     new Color(0.15f, 0.10f, 0.02f),
+                                     Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+        overlay.SetActive(false);
+    }
+
+    // ---------- gameplay ----------
+
+    void ResetLevel()
+    {
+        thiefPos = level.startPos;
+        destination = null;
+        moonAngle = level.moonStartAngle;
+        exposureTimer = 0f;
+        elapsed = 0f;
+        moonMoves = 0;
+        finished = false;
+        if (moonSlider != null) moonSlider.SetValueWithoutNotify(moonAngle);
+        if (overlay != null) overlay.SetActive(false);
+        UpdateShadows();
+        SyncThief();
+    }
+
+    void UpdateShadows()
+    {
+        for (int i = 0; i < level.pillars.Length; i++)
+        {
+            var poly = ShadowMath.PillarShadowPolygon(
+                level.pillars[i], level.pillarRadius, moonAngle, level.shadowLength);
+            shadowPolys[i] = poly;   // same polygon used for collision below
+            var verts = new Vector3[4];
+            for (int v = 0; v < 4; v++) verts[v] = new Vector3(poly[v].x, poly[v].y, 0f);
+            shadowMeshes[i].vertices = verts;
+            shadowMeshes[i].RecalculateBounds();
+        }
+    }
+
+    bool IsSafe(Vector2 pos)
+    {
+        if (Vector2.Distance(pos, level.startPos) <= level.safeRadius) return true;
+        if (Vector2.Distance(pos, level.gemPos) <= level.safeRadius) return true;
+        for (int i = 0; i < shadowPolys.Length; i++)
+            if (ShadowMath.PointInPolygon(pos, shadowPolys[i])) return true;
+        return false;
+    }
+
+    void Update()
+    {
+        if (!finished)
+        {
+            elapsed += Time.deltaTime;
+            HandleTap();
+            MoveThief();
+            CheckExposureAndWin();
+        }
+        UpdateHud();
+        UpdateWarningRing();
+    }
+
+    void HandleTap()
+    {
+        if (!Input.GetMouseButtonDown(0)) return;
+        // Taps on UI (slider, overlay, buttons) never move the thief.
+        if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
+            return;
+        Vector3 world = cam.ScreenToWorldPoint(Input.mousePosition);
+        var target = new Vector2(
+            Mathf.Clamp(world.x, -level.playfieldHalf.x, level.playfieldHalf.x),
+            Mathf.Clamp(world.y, -level.playfieldHalf.y, level.playfieldHalf.y));
+        destination = target;   // a new tap simply redirects
+        destMarker.position = new Vector3(target.x, target.y, 0f);
+        destMarker.gameObject.SetActive(true);
+    }
+
+    void MoveThief()
+    {
+        if (destination == null) return;
+        Vector2 to = destination.Value - thiefPos;
+        float step = level.moveSpeed * Time.deltaTime;
+        if (to.magnitude <= step)
+        {
+            thiefPos = destination.Value;
+            destination = null;
+            destMarker.gameObject.SetActive(false);
+        }
+        else
+        {
+            thiefPos += to.normalized * step;
+        }
+
+        // Pillars block movement: push out, which slides the thief around them.
+        foreach (var pillar in level.pillars)
+        {
+            Vector2 away = thiefPos - pillar;
+            float minDist = level.pillarRadius + level.thiefRadius;
+            if (away.magnitude < minDist && away.magnitude > 0.0001f)
+                thiefPos = pillar + away.normalized * minDist;
+        }
+        thiefPos = new Vector2(
+            Mathf.Clamp(thiefPos.x, -level.playfieldHalf.x, level.playfieldHalf.x),
+            Mathf.Clamp(thiefPos.y, -level.playfieldHalf.y, level.playfieldHalf.y));
+        SyncThief();
+    }
+
+    void SyncThief()
+    {
+        thief.position = new Vector3(thiefPos.x, thiefPos.y, 0f);
+    }
+
+    void CheckExposureAndWin()
+    {
+        if (Vector2.Distance(thiefPos, level.gemPos) <= 0.55f)
+        {
+            finished = true;
+            ShowOverlay("GEM STOLEN!",
+                        "Time " + elapsed.ToString("0.0") + "s   Moon moves " + moonMoves,
+                        "PLAY AGAIN");
+            return;
+        }
+        if (IsSafe(thiefPos))
+        {
+            exposureTimer = 0f;
+        }
+        else
+        {
+            exposureTimer += Time.deltaTime;
+            if (exposureTimer > level.exposureLimit)
+            {
+                finished = true;
+                ShowOverlay("CAUGHT!",
+                            "You stood in the light too long.",
+                            "RETRY");
+            }
+        }
+    }
+
+    void ShowOverlay(string title, string sub, string button)
+    {
+        overlayTitle.text = title;
+        overlaySub.text = sub;
+        overlayButtonText.text = button;
+        overlay.SetActive(true);
+        destMarker.gameObject.SetActive(false);
+    }
+
+    void UpdateHud()
+    {
+        hudText.text = "Moves " + moonMoves +
+                       "    Time " + elapsed.ToString("0.0") + "s" +
+                       "    Moon " + Mathf.RoundToInt(moonAngle) + " deg";
+    }
+
+    void UpdateWarningRing()
+    {
+        bool exposed = !finished && exposureTimer > 0f;
+        warningRing.enabled = exposed;
+        if (!exposed) return;
+        float frac = Mathf.Clamp01(exposureTimer / level.exposureLimit);
+        var color = Color.Lerp(Color.yellow, Color.red, frac);
+        warningRing.startColor = color;
+        warningRing.endColor = color;
+        float radius = level.thiefRadius + 0.16f + 0.05f * Mathf.Sin(Time.time * 18f);
+        for (int i = 0; i < warningRing.positionCount; i++)
+        {
+            float a = i / (float)warningRing.positionCount * Mathf.PI * 2f;
+            warningRing.SetPosition(i, new Vector3(
+                thiefPos.x + Mathf.Cos(a) * radius,
+                thiefPos.y + Mathf.Sin(a) * radius, 0f));
+        }
+    }
+}
