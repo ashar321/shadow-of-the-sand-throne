@@ -49,8 +49,8 @@ public class Game : MonoBehaviour
     int dragFingerId = -1;
 
     // Screen flow (Step 3)
-    enum Screen { Splash, Menu, Levels, Settings, Playing, Paused, Complete, Caught }
-    Screen screen = Screen.Splash;
+    enum GameScreen { Splash, Menu, Levels, Settings, Playing, Paused, Complete, Caught }
+    GameScreen screen = GameScreen.Splash;
     float splashTimer;
     const int TotalLevels = 10;            // placeholder grid; real levels in Step 4
     int currentLevel = 1;
@@ -129,12 +129,12 @@ public class Game : MonoBehaviour
 
     void OnApplicationPause(bool paused)
     {
-        if (paused && screen == Screen.Playing) PauseGame();
+        if (paused && screen == GameScreen.Playing) PauseGame();
     }
 
     void OnApplicationFocus(bool focused)
     {
-        if (!focused && screen == Screen.Playing) PauseGame();
+        if (!focused && screen == GameScreen.Playing) PauseGame();
     }
 
     // ---------- construction ----------
@@ -627,26 +627,26 @@ public class Game : MonoBehaviour
 
     // ---------- screen flow ----------
 
-    void SetScreen(Screen next)
+    void SetScreen(GameScreen next)
     {
         screen = next;
-        bool inGame = next == Screen.Playing || next == Screen.Paused ||
-                      next == Screen.Complete || next == Screen.Caught;
-        if (splashScreen != null) splashScreen.SetActive(next == Screen.Splash);
-        if (menuScreen != null) menuScreen.SetActive(next == Screen.Menu);
-        if (levelsScreen != null) levelsScreen.SetActive(next == Screen.Levels);
-        if (settingsScreen != null) settingsScreen.SetActive(next == Screen.Settings);
-        if (pauseScreen != null) pauseScreen.SetActive(next == Screen.Paused);
-        if (completeScreen != null) completeScreen.SetActive(next == Screen.Complete);
-        if (caughtScreen != null) caughtScreen.SetActive(next == Screen.Caught);
+        bool inGame = next == GameScreen.Playing || next == GameScreen.Paused ||
+                      next == GameScreen.Complete || next == GameScreen.Caught;
+        if (splashScreen != null) splashScreen.SetActive(next == GameScreen.Splash);
+        if (menuScreen != null) menuScreen.SetActive(next == GameScreen.Menu);
+        if (levelsScreen != null) levelsScreen.SetActive(next == GameScreen.Levels);
+        if (settingsScreen != null) settingsScreen.SetActive(next == GameScreen.Settings);
+        if (pauseScreen != null) pauseScreen.SetActive(next == GameScreen.Paused);
+        if (completeScreen != null) completeScreen.SetActive(next == GameScreen.Complete);
+        if (caughtScreen != null) caughtScreen.SetActive(next == GameScreen.Caught);
         if (hudBarObj != null) hudBarObj.SetActive(inGame);
         if (moonZoneObj != null) moonZoneObj.SetActive(inGame);
-        if (pauseButtonObj != null) pauseButtonObj.SetActive(next == Screen.Playing);
+        if (pauseButtonObj != null) pauseButtonObj.SetActive(next == GameScreen.Playing);
     }
 
-    void ShowSplash() { splashTimer = 0f; SetScreen(Screen.Splash); }
-    void ShowMenu() { ResetLevel(); SetScreen(Screen.Menu); }
-    void ShowSettings() { RefreshSettings(); SetScreen(Screen.Settings); }
+    void ShowSplash() { splashTimer = 0f; SetScreen(GameScreen.Splash); }
+    void ShowMenu() { ResetLevel(); SetScreen(GameScreen.Menu); }
+    void ShowSettings() { RefreshSettings(); SetScreen(GameScreen.Settings); }
 
     void ShowLevels()
     {
@@ -661,7 +661,7 @@ public class Game : MonoBehaviour
                 : lvl + "\nLOCKED";
             levelButtonTexts[i].fontSize = unlocked ? 48 : 34;
         }
-        SetScreen(Screen.Levels);
+        SetScreen(GameScreen.Levels);
     }
 
     void RefreshSettings()
@@ -695,20 +695,20 @@ public class Game : MonoBehaviour
         // Step 4 brings real per-level layouts; until then every level
         // uses the verified test layout.
         ResetLevel();
-        SetScreen(Screen.Playing);
+        SetScreen(GameScreen.Playing);
     }
 
     void PauseGame()
     {
-        if (screen != Screen.Playing) return;
+        if (screen != GameScreen.Playing) return;
         EndDrag();
         if (moonDragging) EndMoonDrag();
-        SetScreen(Screen.Paused);   // Update() freezes gameplay + timers
+        SetScreen(GameScreen.Paused);   // Update() freezes gameplay + timers
     }
 
     void ResumeGame()
     {
-        if (screen == Screen.Paused) SetScreen(Screen.Playing);
+        if (screen == GameScreen.Paused) SetScreen(GameScreen.Playing);
     }
 
     // ---------- gameplay ----------
@@ -818,12 +818,12 @@ public class Game : MonoBehaviour
 
     void Update()
     {
-        if (screen == Screen.Splash)
+        if (screen == GameScreen.Splash)
         {
             splashTimer += Time.deltaTime;
             if (splashTimer >= 1.6f) ShowMenu();
         }
-        if (screen == Screen.Playing && !finished)
+        if (screen == GameScreen.Playing && !finished)
         {
             elapsed += Time.deltaTime;
             HandleDrag();
@@ -1045,7 +1045,7 @@ public class Game : MonoBehaviour
                     "   Time " + elapsed.ToString("0.0") + "s" +
                     "   Moon moves " + moonMoves;
             destMarker.gameObject.SetActive(false);
-            SetScreen(Screen.Complete);
+            SetScreen(GameScreen.Complete);
             return;
         }
         if (TorchCatchesThief())
@@ -1073,7 +1073,7 @@ public class Game : MonoBehaviour
     {
         if (caughtReason != null) caughtReason.text = reason;
         destMarker.gameObject.SetActive(false);
-        SetScreen(Screen.Caught);
+        SetScreen(GameScreen.Caught);
     }
 
     void UpdateHud()
