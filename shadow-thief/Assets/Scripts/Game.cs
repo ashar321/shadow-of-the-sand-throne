@@ -210,6 +210,26 @@ public class Game : MonoBehaviour
     }
 
     Sprite circleSprite, quadSprite, coneSprite;
+    Sprite thiefSprite, guardSprite, pillarSprite, gemSprite, floorSprite, menuBgSprite;
+    SpriteRenderer thiefRenderer;
+    float thiefFacing = 1f;
+
+    // Concept-art sprites from Resources/Sprites (AI-generated, chroma-keyed).
+    // Pivot near the feet/base so world position = ground position; collision
+    // is unchanged, visuals simply extend above the base like the concept.
+    static Sprite LoadArt(string name, float pivotY)
+    {
+        // Sprites ship as base64 TextAssets (GitHub connector is text-only);
+        // decoded at runtime into textures.
+        var asset = Resources.Load<TextAsset>("Sprites/" + name);
+        if (asset == null) return null;
+        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+        if (!tex.LoadImage(System.Convert.FromBase64String(asset.text))) return null;
+        tex.wrapMode = name == "floor" ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
+        tex.filterMode = FilterMode.Bilinear;
+        return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
+                             new Vector2(0.5f, pivotY), tex.height);
+    }
 
     GameObject Shape(string name, Sprite sprite, Color color, Vector2 pos, Vector2 scale, int sorting)
     {
@@ -227,9 +247,32 @@ public class Game : MonoBehaviour
     {
         circleSprite = MakeSprite(true);
         quadSprite = MakeSprite(false);
+        thiefSprite = LoadArt("thief", 0.04f);
+        guardSprite = LoadArt("guard", 0.04f);
+        pillarSprite = LoadArt("pillar", 0.03f);
+        gemSprite = LoadArt("gem", 0.03f);
+        floorSprite = LoadArt("floor", 0.5f);
+        menuBgSprite = LoadArt("menu_bg", 0.5f);
 
-        Shape("Floor", quadSprite, FloorColor, Vector2.zero,
-              level.playfieldHalf * 2f, -10);
+        // Museum floor: tiled concept-art texture (fallback flat colour).
+        var floor = Shape("Floor", floorSprite ?? quadSprite,
+              floorSprite != null ? new Color(0.75f, 0.75f, 0.95f) : FloorColor,
+              Vector2.zero, Vector2.one, -10);
+        var floorSr = floor.GetComponent<SpriteRenderer>();
+        if (floorSprite != null)
+        {
+            floorSr.drawMode = SpriteDrawMode.Tiled;
+            floorSr.size = level.playfieldHalf * 2f;
+        }
+        else floor.transform.localScale = new Vector3(
+            level.playfieldHalf.x * 2f, level.playfieldHalf.y * 2f, 1f);
+        // Gold-trimmed playfield border.
+        Shape("FloorBorder", quadSprite, new Color(0.85f, 0.65f, 0.25f, 0.9f),
+              new Vector2(0f, level.playfieldHalf.y + 0.06f),
+              new Vector2(level.playfieldHalf.x * 2f + 0.24f, 0.12f), -9);
+        Shape("FloorBorder", quadSprite, new Color(0.85f, 0.65f, 0.25f, 0.9f),
+              new Vector2(0f, -level.playfieldHalf.y - 0.06f),
+              new Vector2(level.playfieldHalf.x * 2f + 0.24f, 0.12f), -9);
         coneSprite = MakeConeSprite();
         BuildLevelObjects();
 
@@ -238,13 +281,16 @@ public class Game : MonoBehaviour
                            Vector2.one * 0.22f, 2).transform;
         destMarker.gameObject.SetActive(false);
 
-        thief = Shape("Thief", circleSprite, ThiefColor, level.startPos,
-                      Vector2.one * level.thiefRadius * 2f, 3).transform;
-        // Mask stripe so the thief reads as a character, not a dot
-        var mask = Shape("ThiefMask", quadSprite, Color.black, Vector2.zero,
-                         new Vector2(0.85f, 0.28f), 4);
-        mask.transform.SetParent(thief, false);
-        mask.transform.localPosition = new Vector3(0f, 0.25f, 0f);
+        thief = Shape("Thief", thiefSprite ?? circleSprite,
+                      thiefSprite != null ? Color.white : ThiefColor, level.startPos,
+                      Vector2.one * (thiefSprite != null ? 1.15f : level.thiefRadius * 2f), 3).transform;
+        thiefRenderer = thief.GetComponent<SpriteRenderer>();
+        // Soft contact shadow under the thief.
+        var tShadow = Shape("ThiefShadow", circleSprite,
+                            new Color(0f, 0f, 0f, 0.35f), Vector2.zero,
+                            new Vector2(0.55f, 0.16f), 2);
+        tShadow.transform.SetParent(thief, false);
+        tShadow.transform.localPosition = new Vector3(0f, 0.02f, 0f);
 
         // Warning ring while exposed
         var ringGo = new GameObject("WarningRing");
@@ -267,12 +313,17 @@ public class Game : MonoBehaviour
         shadowQuads.Clear();
         guardStates.Clear();
 
-        levelObjects.Add(Shape("StartPlatform", circleSprite, SafeColor, level.startPos,
+        // Safe zones as glowing teal rings on the museum floor.
+        levelObjects.Add(Shape("StartPlatform", circleSprite,
+              new Color(0.15f, 0.85f, 0.75f, 0.28f), level.startPos,
               Vector2.one * level.safeRadius * 2f, -4));
-        levelObjects.Add(Shape("GemPlatform", circleSprite, SafeColor, level.gemPos,
+        levelObjects.Add(Shape("GemPlatform", circleSprite,
+              new Color(0.15f, 0.85f, 0.75f, 0.28f), level.gemPos,
               Vector2.one * level.safeRadius * 2f, -4));
-        var gem = Shape("Gem", quadSprite, GemColor, level.gemPos, Vector2.one * 0.62f, 1);
-        gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
+        var gem = Shape("GemPedestal", gemSprite ?? quadSprite,
+                        gemSprite != null ? Color.white : GemColor, level.gemPos,
+                        Vector2.one * (gemSprite != null ? 1.55f : 0.62f), 1);
+        if (gemSprite == null) gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
         levelObjects.Add(gem);
 
         // Shadows: quad sprites exactly matching the collision polygon
@@ -282,18 +333,27 @@ public class Game : MonoBehaviour
         shadowPolys = new Vector2[level.pillars.Length][];
         for (int i = 0; i < level.pillars.Length; i++)
         {
-            var q = Shape("Shadow" + i, quadSprite, ShadowColor, level.pillars[i],
+            // Purple edge glow under the dark shadow core (concept look).
+            var edge = Shape("ShadowEdge" + i, quadSprite,
+                          new Color(0.45f, 0.20f, 0.85f, 0.45f), level.pillars[i],
+                          new Vector2(level.pillarRadius * 2f + 0.14f, level.shadowLength + 0.10f), -6);
+            shadowQuads.Add(edge.transform);
+            levelObjects.Add(edge);
+            var q = Shape("Shadow" + i, quadSprite,
+                          new Color(0.05f, 0.03f, 0.14f, 0.88f), level.pillars[i],
                           new Vector2(level.pillarRadius * 2f, level.shadowLength), -5);
             shadowQuads.Add(q.transform);
             levelObjects.Add(q);
         }
         for (int i = 0; i < level.pillars.Length; i++)
         {
-            levelObjects.Add(Shape("Pillar" + i, circleSprite, PillarColor,
-                  level.pillars[i], Vector2.one * level.pillarRadius * 2f, 0));
-            levelObjects.Add(Shape("PillarTop" + i, circleSprite,
-                  new Color(0.78f, 0.76f, 0.88f), level.pillars[i],
-                  Vector2.one * level.pillarRadius * 1.25f, 1));
+            // Ornate column sprite; base sits on the collision circle,
+            // capital rises above it (visual only, collision unchanged).
+            float pillarH = level.pillarRadius * 2f / 0.377f; // sprite aspect
+            levelObjects.Add(Shape("Pillar" + i, pillarSprite ?? circleSprite,
+                  pillarSprite != null ? Color.white : PillarColor,
+                  level.pillars[i] + new Vector2(0f, -level.pillarRadius * 0.55f),
+                  Vector2.one * (pillarSprite != null ? pillarH : level.pillarRadius * 2f), 2));
         }
 
         // Guards (0, 1 or 2): red placeholder + torch cone fan sprite.
@@ -303,19 +363,21 @@ public class Game : MonoBehaviour
         {
             var gs = new GuardState { patrol = patrol };
             var cone = Shape("TorchCone", coneSprite,
-                          new Color(1f, 0.85f, 0.35f, 0.30f), Vector2.zero,
+                          new Color(1f, 0.82f, 0.30f, 0.38f), Vector2.zero,
                           Vector2.one * patrol.torchRange * 2f, -3);
             gs.cone = cone.transform;
             levelObjects.Add(cone);
-            var body = Shape("Guard", circleSprite, new Color(0.85f, 0.20f, 0.20f),
+            var body = Shape("Guard", guardSprite ?? circleSprite,
+                      guardSprite != null ? Color.white : new Color(0.85f, 0.20f, 0.20f),
                       patrol.waypoints[0],
-                      Vector2.one * level.guardRadius * 2f, 3);
+                      Vector2.one * (guardSprite != null ? 1.30f : level.guardRadius * 2f), 3);
             gs.body = body.transform;
             levelObjects.Add(body);
-            var cap = Shape("GuardCap", quadSprite, new Color(0.55f, 0.08f, 0.08f),
-                        Vector2.zero, new Vector2(0.95f, 0.32f), 4);
-            cap.transform.SetParent(gs.body, false);
-            cap.transform.localPosition = new Vector3(0f, 0.42f, 0f);
+            var gShadow = Shape("GuardShadow", circleSprite,
+                                new Color(0f, 0f, 0f, 0.35f), Vector2.zero,
+                                new Vector2(0.42f, 0.13f), 2);
+            gShadow.transform.SetParent(gs.body, false);
+            gShadow.transform.localPosition = new Vector3(0f, 0.02f, 0f);
             guardStates.Add(gs);
         }
     }
@@ -556,8 +618,27 @@ public class Game : MonoBehaviour
         splashBtn.targetGraphic = splashScreen.GetComponent<Image>();
         splashBtn.onClick.AddListener(ShowMenu);
 
-        // Main menu.
-        menuScreen = MakeScreen(parent, "Menu");
+        // Main menu over concept rooftop/moon background art.
+        menuScreen = MakeScreen(parent, "Menu", 1f);
+        if (menuBgSprite != null)
+        {
+            var bg = MakeImage(menuScreen.transform, "MenuBg", menuBgSprite,
+                               Color.white, Vector2.zero, Vector2.one,
+                               Vector2.zero, Vector2.zero);
+            bg.preserveAspect = false;
+            var dim = MakeImage(menuScreen.transform, "MenuDim", quadSprite,
+                                new Color(0.08f, 0.05f, 0.22f, 0.35f),
+                                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+        }
+        if (thiefSprite != null)
+        {
+            var hero = MakeImage(menuScreen.transform, "MenuThief", thiefSprite,
+                                 Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                                 Vector2.zero, Vector2.zero);
+            hero.preserveAspect = true;
+            hero.rectTransform.sizeDelta = new Vector2(430f, 640f);
+            hero.rectTransform.anchoredPosition = new Vector2(0f, -560f);
+        }
         MakeText(menuScreen.transform, "SHADOW", 118, GoldColor,
                  new Vector2(0f, 0.74f), new Vector2(1f, 0.86f),
                  Vector2.zero, Vector2.zero);
@@ -625,7 +706,16 @@ public class Game : MonoBehaviour
         completeTitle = MakeText(completeScreen.transform, "LEVEL COMPLETE!", 76, GoldColor,
                  new Vector2(0f, 0.76f), new Vector2(1f, 0.87f),
                  Vector2.zero, Vector2.zero);
-        completeStars = MakeText(completeScreen.transform, "", 120, GoldColor,
+        if (gemSprite != null)
+        {
+            var cg = MakeImage(completeScreen.transform, "CompleteGem", gemSprite,
+                               Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                               Vector2.zero, Vector2.zero);
+            cg.preserveAspect = true;
+            cg.rectTransform.sizeDelta = new Vector2(360f, 560f);
+            cg.rectTransform.anchoredPosition = new Vector2(0f, 620f);
+        }
+        completeStars = MakeText(completeScreen.transform, "", 140, GoldColor,
                  new Vector2(0f, 0.63f), new Vector2(1f, 0.76f),
                  Vector2.zero, Vector2.zero);
         completeStats = MakeText(completeScreen.transform, "", 46, Color.white,
@@ -645,6 +735,15 @@ public class Game : MonoBehaviour
                  new Color(0.95f, 0.35f, 0.30f),
                  new Vector2(0f, 0.72f), new Vector2(1f, 0.85f),
                  Vector2.zero, Vector2.zero);
+        if (guardSprite != null)
+        {
+            var cg2 = MakeImage(caughtScreen.transform, "CaughtGuard", guardSprite,
+                                Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                                Vector2.zero, Vector2.zero);
+            cg2.preserveAspect = true;
+            cg2.rectTransform.sizeDelta = new Vector2(420f, 560f);
+            cg2.rectTransform.anchoredPosition = new Vector2(0f, 600f);
+        }
         caughtReason = MakeText(caughtScreen.transform, "", 46, Color.white,
                  new Vector2(0f, 0.62f), new Vector2(1f, 0.72f),
                  Vector2.zero, Vector2.zero);
@@ -690,7 +789,7 @@ public class Game : MonoBehaviour
             levelButtons[i].interactable = unlocked;
             int stars = BestStars(lvl);
             levelButtonTexts[i].text = unlocked
-                ? lvl + "\n" + new string('*', stars) + new string('-', 3 - stars)
+                ? lvl + "\n" + new string('\u2605', stars) + new string('\u2606', 3 - stars)
                 : lvl + "\nLOCKED";
             levelButtonTexts[i].fontSize = unlocked ? 48 : 34;
         }
@@ -787,8 +886,13 @@ public class Game : MonoBehaviour
             shadowPolys[i] = ShadowMath.PillarShadowPolygon(
                 level.pillars[i], level.pillarRadius, moonAngle, level.shadowLength);
             Vector2 mid = level.pillars[i] + dir * (level.shadowLength * 0.5f);
-            shadowQuads[i].position = new Vector3(mid.x, mid.y, 0f);
-            shadowQuads[i].rotation = Quaternion.Euler(0f, 0f, -moonAngle);
+            for (int k = 0; k < 2; k++)   // edge glow + core
+            {
+                int idx = i * 2 + k;
+                if (idx >= shadowQuads.Count) break;
+                shadowQuads[idx].position = new Vector3(mid.x, mid.y, 0f);
+                shadowQuads[idx].rotation = Quaternion.Euler(0f, 0f, -moonAngle);
+            }
         }
         UpdateMoonIcon();
     }
@@ -805,7 +909,12 @@ public class Game : MonoBehaviour
         foreach (var gs in guardStates)
         {
             if (gs.body == null) continue;
-            gs.body.position = new Vector3(gs.pos.x, gs.pos.y, 0f);
+            float gbob = gs.waitTimer > 0f ? 0f
+                : Mathf.Abs(Mathf.Sin(Time.time * 8f + gs.pos.x)) * 0.05f;
+            gs.body.position = new Vector3(gs.pos.x, gs.pos.y + gbob, 0f);
+            var gsr = gs.body.GetComponent<SpriteRenderer>();
+            if (gsr != null && Mathf.Abs(gs.facing.x) > 0.1f)
+                gsr.flipX = gs.facing.x < 0f;
             gs.cone.position = new Vector3(gs.pos.x, gs.pos.y, 0f);
             float ang = Mathf.Atan2(gs.facing.x, gs.facing.y) * Mathf.Rad2Deg;
             gs.cone.rotation = Quaternion.Euler(0f, 0f, -ang);
@@ -1074,7 +1183,11 @@ public class Game : MonoBehaviour
 
     void SyncThief()
     {
-        thief.position = new Vector3(thiefPos.x, thiefPos.y, 0f);
+        float bob = dragMoving ? Mathf.Abs(Mathf.Sin(Time.time * 10f)) * 0.06f : 0f;
+        thief.position = new Vector3(thiefPos.x, thiefPos.y + bob, 0f);
+        if (destination != null && Mathf.Abs(destination.Value.x - thiefPos.x) > 0.05f)
+            thiefFacing = destination.Value.x > thiefPos.x ? 1f : -1f;
+        if (thiefRenderer != null) thiefRenderer.flipX = thiefFacing < 0f;
     }
 
     void CheckExposureAndWin()
@@ -1087,8 +1200,8 @@ public class Game : MonoBehaviour
                 + (elapsed <= level.starTimeSeconds ? 1 : 0);
             SaveWin(stars);
             if (completeStars != null)
-                completeStars.text = new string('*', stars) +
-                                     new string('-', 3 - stars);
+                completeStars.text = new string('\u2605', stars) +
+                                     new string('\u2606', 3 - stars);
             bool lastLevel = currentLevel >= TotalLevels;
             if (completeTitle != null)
                 completeTitle.text = lastLevel ? "YOU STOLE THEM ALL!" : "LEVEL COMPLETE!";
