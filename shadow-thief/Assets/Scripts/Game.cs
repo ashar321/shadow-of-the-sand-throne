@@ -23,12 +23,15 @@ public class Game : MonoBehaviour
     Transform thief;
     Transform destMarker;
     readonly List<GameObject> levelObjects = new List<GameObject>();
+    readonly List<GameObject> courtyardObjects = new List<GameObject>();
+    bool buildingCourtyard;
 
     class GuardState
     {
         public GuardPatrol patrol;
         public Transform body;
         public Transform cone;
+        public Mesh coneMesh;
         public Vector2 pos;
         public Vector2 facing = Vector2.right;
         public int waypoint;
@@ -36,7 +39,78 @@ public class Game : MonoBehaviour
     }
     readonly List<GuardState> guardStates = new List<GuardState>();
     LineRenderer warningRing;
-    readonly List<Transform> shadowQuads = new List<Transform>();
+    readonly List<Mesh> shadowMeshes = new List<Mesh>();
+    Transform gemTransform;
+    Sprite statueSprite, lanternSprite;
+
+    // Isometric 2.5D projection (rendering only; gameplay stays in world
+    // coords): floor tapers toward top/bottom like a diamond courtyard,
+    // slight shear gives diagonal tile edges. Symmetric so the gem/start
+    // stay centred. Inverse below converts drags back to world.
+    static Vector2 Iso(Vector2 w)
+    {
+        float taper = 1f - 0.22f * Mathf.Clamp01(Mathf.Abs(w.y) / 5.6f);
+        return new Vector2(w.x * 0.92f * taper, w.y * 0.68f - w.x * 0.15f * taper);
+    }
+    static Vector2 InverseIso(Vector2 s)
+    {
+        float x = s.x / 0.92f, y = s.y / 0.68f;
+        for (int i = 0; i < 4; i++)
+        {
+            float taper = 1f - 0.22f * Mathf.Clamp01(Mathf.Abs(y) / 5.6f);
+            x = s.x / (0.92f * taper);
+            y = (s.y + x * 0.15f * taper) / 0.68f;
+        }
+        return new Vector2(x, y);
+    }
+    static int DepthOrder(float worldY) { return 30 - Mathf.RoundToInt((worldY + 5.6f) * 2f); }
+
+    // Flat polygon mesh (floor tiles, shadows, torch cone, walls).
+    // Winding is forced CCW so it is never backface-culled.
+    Mesh PolyMesh(Vector2[] pts, Color color, int sorting, string name)
+    {
+        var go = new GameObject(name);
+        var mf = go.AddComponent<MeshFilter>();
+        var mr = go.AddComponent<MeshRenderer>();
+        var shader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+        var mat = new Material(shader);
+        mat.color = color;
+        mr.material = mat;
+        mr.sortingOrder = sorting;
+        var mesh = new Mesh();
+        mf.mesh = mesh;
+        SetPoly(mesh, pts);
+        (buildingCourtyard ? courtyardObjects : levelObjects).Add(go);
+        return mesh;
+    }
+    static void SetPoly(Mesh mesh, Vector2[] pts)
+    {
+        float area = 0f;
+        for (int i = 0; i < pts.Length; i++)
+        {
+            var a = pts[i]; var b = pts[(i + 1) % pts.Length];
+            area += a.x * b.y - b.x * a.y;
+        }
+        var verts = new Vector3[pts.Length];
+        for (int i = 0; i < pts.Length; i++)
+        {
+            var q = area >= 0f ? pts[i] : pts[pts.Length - 1 - i];
+            verts[i] = new Vector3(q.x, q.y, 0f);
+        }
+        var tris = new int[(pts.Length - 2) * 3];
+        for (int i = 0; i < pts.Length - 2; i++)
+        { tris[i*3] = 0; tris[i*3+1] = i + 1; tris[i*3+2] = i + 2; }
+        mesh.Clear();
+        mesh.vertices = verts;
+        mesh.triangles = tris;
+        mesh.RecalculateBounds();
+    }
+    static Vector2[] IsoPoly(Vector2[] world)
+    {
+        var r = new Vector2[world.Length];
+        for (int i = 0; i < world.Length; i++) r[i] = Iso(world[i]);
+        return r;
+    }
     Vector2[][] shadowPolys;               // current polygons: drawn AND collided
 
     // State
@@ -160,10 +234,10 @@ public class Game : MonoBehaviour
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.07f, 0.06f, 0.16f);
         float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
-        // Fit playfield in middle ~75% of screen (HUD top, slider bottom).
-        float halfH = Mathf.Max(6.9f, (level.playfieldHalf.x + 0.35f) / aspect);
+        // Fit the iso courtyard between HUD (top) and moon zone (bottom).
+        float halfH = Mathf.Max(6.3f, 3.05f / aspect);
         cam.orthographicSize = halfH;
-        go.transform.position = new Vector3(0f, -0.09f * halfH, -10f);
+        go.transform.position = new Vector3(0f, -0.10f, -10f);
         if (go.GetComponent<AudioListener>() == null) go.AddComponent<AudioListener>();
     }
 
@@ -256,26 +330,12 @@ public class Game : MonoBehaviour
         gemSprite = LoadArt("gem", 0.03f);
         floorSprite = LoadArt("floor", 0.5f);
         menuBgSprite = LoadArt("menu_bg", 0.5f);
+        statueSprite = LoadArt("statue", 0.03f);
+        lanternSprite = LoadArt("lantern", 0.03f);
 
-        // Museum floor: tiled concept-art texture (fallback flat colour).
-        var floor = Shape("Floor", floorSprite ?? quadSprite,
-              floorSprite != null ? new Color(0.75f, 0.75f, 0.95f) : FloorColor,
-              Vector2.zero, Vector2.one, -10);
-        var floorSr = floor.GetComponent<SpriteRenderer>();
-        if (floorSprite != null)
-        {
-            floorSr.drawMode = SpriteDrawMode.Tiled;
-            floorSr.size = level.playfieldHalf * 2f;
-        }
-        else floor.transform.localScale = new Vector3(
-            level.playfieldHalf.x * 2f, level.playfieldHalf.y * 2f, 1f);
-        // Gold-trimmed playfield border.
-        Shape("FloorBorder", quadSprite, new Color(0.85f, 0.65f, 0.25f, 0.9f),
-              new Vector2(0f, level.playfieldHalf.y + 0.06f),
-              new Vector2(level.playfieldHalf.x * 2f + 0.24f, 0.12f), -9);
-        Shape("FloorBorder", quadSprite, new Color(0.85f, 0.65f, 0.25f, 0.9f),
-              new Vector2(0f, -level.playfieldHalf.y - 0.06f),
-              new Vector2(level.playfieldHalf.x * 2f + 0.24f, 0.12f), -9);
+        buildingCourtyard = true;
+        BuildCourtyard();
+        buildingCourtyard = false;
         coneSprite = MakeConeSprite();
         BuildLevelObjects();
 
@@ -286,12 +346,12 @@ public class Game : MonoBehaviour
 
         thief = Shape("Thief", thiefSprite ?? circleSprite,
                       thiefSprite != null ? Color.white : ThiefColor, level.startPos,
-                      Vector2.one * (thiefSprite != null ? 1.15f : level.thiefRadius * 2f), 3).transform;
+                      Vector2.one * (thiefSprite != null ? 1.5f : level.thiefRadius * 2f), 20).transform;
         thiefRenderer = thief.GetComponent<SpriteRenderer>();
         // Soft contact shadow under the thief.
         var tShadow = Shape("ThiefShadow", circleSprite,
                             new Color(0f, 0f, 0f, 0.35f), Vector2.zero,
-                            new Vector2(0.55f, 0.16f), 2);
+                            new Vector2(0.75f, 0.22f), -1);
         tShadow.transform.SetParent(thief, false);
         tShadow.transform.localPosition = new Vector3(0f, 0.02f, 0f);
 
@@ -307,56 +367,148 @@ public class Game : MonoBehaviour
         warningRing.enabled = false;
     }
 
+    // Isometric museum courtyard: large diamond tiles, centre carpet,
+    // back/side walls with arches, statues and lanterns at the edges.
+    void BuildCourtyard()
+    {
+        // Dark surround + gold-edged courtyard slab.
+        var slab = new[] { new Vector2(-3.05f,-5.85f), new Vector2(3.05f,-5.85f),
+                           new Vector2(3.05f,5.85f), new Vector2(-3.05f,5.85f) };
+        PolyMesh(IsoPoly(slab), new Color(0.55f,0.40f,0.14f), -12, "CourtyardSlab");
+        // Large diamond tiles (1.4 world units each), alternating indigo.
+        for (int gx = 0; gx < 4; gx++)
+        for (int gy = 0; gy < 8; gy++)
+        {
+            float cx = -2.1f + gx * 1.4f, cy = -4.9f + gy * 1.4f;
+            float h = 0.66f;
+            var tile = new[] { new Vector2(cx-h,cy-h), new Vector2(cx+h,cy-h),
+                               new Vector2(cx+h,cy+h), new Vector2(cx-h,cy+h) };
+            bool alt = (gx + gy) % 2 == 0;
+            PolyMesh(IsoPoly(tile), alt ? new Color(0.20f,0.18f,0.42f)
+                                        : new Color(0.26f,0.23f,0.52f), -11, "Tile");
+            // tiny gold diamond inlay at tile centre
+            var c = Iso(new Vector2(cx, cy));
+            var inlay = new[] { c + new Vector2(0f,-0.09f), c + new Vector2(0.13f,0f),
+                                c + new Vector2(0f,0.09f), c + new Vector2(-0.13f,0f) };
+            PolyMesh(inlay, new Color(0.85f,0.65f,0.25f,0.55f), -10, "Inlay");
+        }
+        // Centre carpet aisle to the gem, gold edges.
+        var carpet = new[] { new Vector2(-0.62f,-5.5f), new Vector2(0.62f,-5.5f),
+                             new Vector2(0.62f,5.5f), new Vector2(-0.62f,5.5f) };
+        PolyMesh(IsoPoly(carpet), new Color(0.30f,0.12f,0.38f,0.85f), -9, "Carpet");
+        foreach (float ex in new[] { -0.62f, 0.62f })
+        {
+            var edge = new[] { new Vector2(ex-0.035f,-5.5f), new Vector2(ex+0.035f,-5.5f),
+                               new Vector2(ex+0.035f,5.5f), new Vector2(ex-0.035f,5.5f) };
+            PolyMesh(IsoPoly(edge), new Color(0.90f,0.68f,0.28f,0.9f), -8, "CarpetEdge");
+        }
+        // Back wall with arches + gold trim (screen-space lift above top edge).
+        var tl = Iso(new Vector2(-3.05f, 5.85f)); var tr = Iso(new Vector2(3.05f, 5.85f));
+        PolyMesh(new[] { tl, tr, tr + new Vector2(0f,0.95f), tl + new Vector2(0f,0.95f) },
+                 new Color(0.13f,0.11f,0.30f), -7, "BackWall");
+        PolyMesh(new[] { tl + new Vector2(0f,0.88f), tr + new Vector2(0f,0.88f),
+                         tr + new Vector2(0f,1.0f), tl + new Vector2(0f,1.0f) },
+                 new Color(0.85f,0.65f,0.25f), -6, "WallTrim");
+        for (int i = 0; i < 5; i++)
+        {
+            float t = 0.12f + i * 0.19f;
+            var basePt = Vector2.Lerp(tl, tr, t);
+            var arch = Shape("Arch", quadSprite, new Color(0.07f,0.06f,0.20f),
+                             basePt + new Vector2(0f,0.38f), new Vector2(0.42f,0.72f), -6);
+            courtyardObjects.Add(arch);
+            var archTop = Shape("ArchTop", circleSprite, new Color(0.07f,0.06f,0.20f),
+                             basePt + new Vector2(0f,0.74f), new Vector2(0.42f,0.42f), -6);
+            courtyardObjects.Add(archTop);
+            var lamp = Shape("WallLamp", circleSprite, new Color(1f,0.80f,0.35f,0.9f),
+                             basePt + new Vector2(0f,0.55f), Vector2.one * 0.13f, -5);
+            courtyardObjects.Add(lamp);
+        }
+        // Side walls.
+        foreach (float side in new[] { -1f, 1f })
+        {
+            var b = Iso(new Vector2(side*3.05f,-5.85f));
+            var t2 = Iso(new Vector2(side*3.05f,5.85f));
+            var off = new Vector2(side*0.34f, 0.30f);
+            PolyMesh(new[] { b, t2, t2+off, b+off },
+                     new Color(0.16f,0.13f,0.36f), -7, "SideWall");
+        }
+        // Statues flanking the gem end, lanterns along the sides.
+        if (statueSprite != null)
+            foreach (float sx in new[] { -2.35f, 2.35f })
+            {
+                var st = Shape("Statue", statueSprite, Color.white,
+                               Iso(new Vector2(sx, 4.85f)), new Vector2(1.9f,1.9f),
+                               DepthOrder(4.85f));
+                courtyardObjects.Add(st);
+            }
+        if (lanternSprite != null)
+            foreach (var lp in new[] { new Vector2(-2.5f,0.4f), new Vector2(2.5f,0.4f),
+                                       new Vector2(-2.5f,-4.4f), new Vector2(2.5f,-4.4f) })
+            {
+                var glow = Shape("LanternGlow", circleSprite,
+                                 new Color(1f,0.78f,0.32f,0.22f),
+                                 Iso(lp) + new Vector2(0f,1.25f), Vector2.one*1.15f, -4);
+                courtyardObjects.Add(glow);
+                var ln = Shape("Lantern", lanternSprite, Color.white,
+                               Iso(lp), new Vector2(1.75f,1.75f), DepthOrder(lp.y));
+                courtyardObjects.Add(ln);
+            }
+    }
+
     // Per-level objects (platforms, gem, shadows, pillars, guards) are
     // rebuilt whenever the level changes; floor/thief/UI stay static.
     void BuildLevelObjects()
     {
         foreach (var go in levelObjects) Destroy(go);
         levelObjects.Clear();
-        shadowQuads.Clear();
+        shadowMeshes.Clear();
         guardStates.Clear();
 
-        // Safe zones as glowing teal rings on the museum floor.
-        levelObjects.Add(Shape("StartPlatform", circleSprite,
-              new Color(0.15f, 0.85f, 0.75f, 0.28f), level.startPos,
-              Vector2.one * level.safeRadius * 2f, -4));
-        levelObjects.Add(Shape("GemPlatform", circleSprite,
-              new Color(0.15f, 0.85f, 0.75f, 0.28f), level.gemPos,
-              Vector2.one * level.safeRadius * 2f, -4));
+        // Safe zones as glowing teal iso ellipses on the courtyard floor.
+        foreach (var sp in new[] { level.startPos, level.gemPos })
+        {
+            levelObjects.Add(Shape("SafeZone", circleSprite,
+                  new Color(0.15f, 0.85f, 0.75f, 0.30f), Iso(sp),
+                  new Vector2(level.safeRadius * 2.5f, level.safeRadius * 1.05f), -4));
+            levelObjects.Add(Shape("SafeRing", circleSprite,
+                  new Color(0.20f, 0.95f, 0.85f, 0.35f), Iso(sp),
+                  new Vector2(level.safeRadius * 2.1f, level.safeRadius * 0.85f), -3));
+        }
+        // Big glowing gem on pedestal, centre-top of the courtyard.
+        var gemGlow = Shape("GemGlow", circleSprite,
+                            new Color(0.15f, 0.95f, 0.85f, 0.28f),
+                            Iso(level.gemPos) + new Vector2(0f, 0.85f),
+                            Vector2.one * 2.3f, -2);
+        levelObjects.Add(gemGlow);
         var gem = Shape("GemPedestal", gemSprite ?? quadSprite,
-                        gemSprite != null ? Color.white : GemColor, level.gemPos,
-                        Vector2.one * (gemSprite != null ? 1.55f : 0.62f), 1);
+                        gemSprite != null ? Color.white : GemColor, Iso(level.gemPos),
+                        Vector2.one * (gemSprite != null ? 1.95f : 0.62f),
+                        DepthOrder(level.gemPos.y));
         if (gemSprite == null) gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
+        gemTransform = gem.transform;
         levelObjects.Add(gem);
 
-        // Shadows: quad sprites exactly matching the collision polygon
-        // (rectangle: width 2*pillarRadius, length shadowLength, rotated to
-        // moon direction). SpriteRenderer rendering is guaranteed in builds,
-        // unlike a MeshRenderer with Sprites/Default (culled/stripped).
+        // Shadows: iso-projected polygon meshes of the exact collision
+        // polygon (purple edge glow under dark core).
         shadowPolys = new Vector2[level.pillars.Length][];
         for (int i = 0; i < level.pillars.Length; i++)
         {
-            // Purple edge glow under the dark shadow core (concept look).
-            var edge = Shape("ShadowEdge" + i, quadSprite,
-                          new Color(0.45f, 0.20f, 0.85f, 0.45f), level.pillars[i],
-                          new Vector2(level.pillarRadius * 2f + 0.14f, level.shadowLength + 0.10f), -6);
-            shadowQuads.Add(edge.transform);
-            levelObjects.Add(edge);
-            var q = Shape("Shadow" + i, quadSprite,
-                          new Color(0.05f, 0.03f, 0.14f, 0.88f), level.pillars[i],
-                          new Vector2(level.pillarRadius * 2f, level.shadowLength), -5);
-            shadowQuads.Add(q.transform);
-            levelObjects.Add(q);
+            shadowMeshes.Add(PolyMesh(new Vector2[4],
+                new Color(0.50f, 0.22f, 0.95f, 0.50f), -6, "ShadowEdge" + i));
+            shadowMeshes.Add(PolyMesh(new Vector2[4],
+                new Color(0.04f, 0.02f, 0.13f, 0.92f), -5, "Shadow" + i));
         }
         for (int i = 0; i < level.pillars.Length; i++)
         {
             // Ornate column sprite; base sits on the collision circle,
             // capital rises above it (visual only, collision unchanged).
-            float pillarH = level.pillarRadius * 2f / 0.377f; // sprite aspect
+            // Shorter, wider column (was tall/thin): height 1.55, width ~0.78.
             levelObjects.Add(Shape("Pillar" + i, pillarSprite ?? circleSprite,
                   pillarSprite != null ? Color.white : PillarColor,
-                  level.pillars[i] + new Vector2(0f, -level.pillarRadius * 0.55f),
-                  Vector2.one * (pillarSprite != null ? pillarH : level.pillarRadius * 2f), 2));
+                  Iso(level.pillars[i]) + new Vector2(0f, -0.12f),
+                  pillarSprite != null ? new Vector2(2.05f, 1.55f)
+                                       : Vector2.one * level.pillarRadius * 2f,
+                  DepthOrder(level.pillars[i].y)));
         }
 
         // Guards (0, 1 or 2): red placeholder + torch cone fan sprite.
@@ -365,20 +517,17 @@ public class Game : MonoBehaviour
         foreach (var patrol in level.guards)
         {
             var gs = new GuardState { patrol = patrol };
-            var cone = Shape("TorchCone", coneSprite,
-                          new Color(1f, 0.82f, 0.30f, 0.38f), Vector2.zero,
-                          Vector2.one * patrol.torchRange * 2f, -3);
-            gs.cone = cone.transform;
-            levelObjects.Add(cone);
+            gs.coneMesh = PolyMesh(new Vector2[3],
+                new Color(1f, 0.82f, 0.30f, 0.40f), -3, "TorchCone");
             var body = Shape("Guard", guardSprite ?? circleSprite,
                       guardSprite != null ? Color.white : new Color(0.85f, 0.20f, 0.20f),
                       patrol.waypoints[0],
-                      Vector2.one * (guardSprite != null ? 1.30f : level.guardRadius * 2f), 3);
+                      Vector2.one * (guardSprite != null ? 1.7f : level.guardRadius * 2f), 20);
             gs.body = body.transform;
             levelObjects.Add(body);
             var gShadow = Shape("GuardShadow", circleSprite,
                                 new Color(0f, 0f, 0f, 0.35f), Vector2.zero,
-                                new Vector2(0.42f, 0.13f), 2);
+                                new Vector2(0.8f, 0.24f), -1);
             gShadow.transform.SetParent(gs.body, false);
             gShadow.transform.localPosition = new Vector3(0f, 0.02f, 0f);
             guardStates.Add(gs);
@@ -475,7 +624,7 @@ public class Game : MonoBehaviour
         hudImg.sprite = quadSprite;
         hudImg.color = new Color(0.08f, 0.06f, 0.20f, 0.92f);
         hudImg.raycastTarget = false;
-        hudText = MakeText(hudBar.transform, "Moves 0   Time 0.0s   Moon 0 deg", 44, Color.white,
+        hudText = MakeText(hudBar.transform, "LEVEL 1    STEAL THE GEM!", 44, Color.white,
                            new Vector2(0f, 0.5f), new Vector2(1f, 1f),
                            new Vector2(16f, 0f), new Vector2(-16f, 0f));
         hintText = MakeText(hudBar.transform, level.hintText, 38,
@@ -883,18 +1032,22 @@ public class Game : MonoBehaviour
 
     void UpdateShadows()
     {
-        Vector2 dir = ShadowMath.Direction(moonAngle);
         for (int i = 0; i < level.pillars.Length; i++)
         {
             shadowPolys[i] = ShadowMath.PillarShadowPolygon(
                 level.pillars[i], level.pillarRadius, moonAngle, level.shadowLength);
-            Vector2 mid = level.pillars[i] + dir * (level.shadowLength * 0.5f);
-            for (int k = 0; k < 2; k++)   // edge glow + core
+            var iso = IsoPoly(shadowPolys[i]);
+            // Edge glow: same polygon expanded slightly from its centroid.
+            var c = Vector2.zero;
+            foreach (var q in iso) c += q;
+            c /= iso.Length;
+            var edge = new Vector2[iso.Length];
+            for (int k = 0; k < iso.Length; k++)
+                edge[k] = c + (iso[k] - c) * 1.07f + new Vector2(0f, 0.02f);
+            if (i * 2 + 1 < shadowMeshes.Count)
             {
-                int idx = i * 2 + k;
-                if (idx >= shadowQuads.Count) break;
-                shadowQuads[idx].position = new Vector3(mid.x, mid.y, 0f);
-                shadowQuads[idx].rotation = Quaternion.Euler(0f, 0f, -moonAngle);
+                SetPoly(shadowMeshes[i * 2], edge);
+                SetPoly(shadowMeshes[i * 2 + 1], iso);
             }
         }
         UpdateMoonIcon();
@@ -913,14 +1066,31 @@ public class Game : MonoBehaviour
         {
             if (gs.body == null) continue;
             float gbob = gs.waitTimer > 0f ? 0f
-                : Mathf.Abs(Mathf.Sin(Time.time * 8f + gs.pos.x)) * 0.05f;
-            gs.body.position = new Vector3(gs.pos.x, gs.pos.y + gbob, 0f);
+                : Mathf.Abs(Mathf.Sin(Time.time * 8f + gs.pos.x)) * 0.06f;
+            var gp = Iso(gs.pos);
+            gs.body.position = new Vector3(gp.x, gp.y + gbob, 0f);
             var gsr = gs.body.GetComponent<SpriteRenderer>();
-            if (gsr != null && Mathf.Abs(gs.facing.x) > 0.1f)
-                gsr.flipX = gs.facing.x < 0f;
-            gs.cone.position = new Vector3(gs.pos.x, gs.pos.y, 0f);
-            float ang = Mathf.Atan2(gs.facing.x, gs.facing.y) * Mathf.Rad2Deg;
-            gs.cone.rotation = Quaternion.Euler(0f, 0f, -ang);
+            if (gsr != null)
+            {
+                gsr.sortingOrder = DepthOrder(gs.pos.y);
+                if (Mathf.Abs(gs.facing.x) > 0.1f) gsr.flipX = gs.facing.x < 0f;
+            }
+            // Iso-projected torch fan: arc points computed in world space.
+            if (gs.coneMesh != null)
+            {
+                const int seg = 10;
+                var pts = new Vector2[seg + 2];
+                pts[0] = gp + new Vector2(0f, 0.55f);
+                float baseAng = Mathf.Atan2(gs.facing.y, gs.facing.x);
+                float half = gs.patrol.torchAngle * 0.5f * Mathf.Deg2Rad;
+                for (int k = 0; k <= seg; k++)
+                {
+                    float a = baseAng - half + 2f * half * k / seg;
+                    var wp = gs.pos + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * gs.patrol.torchRange;
+                    pts[k + 1] = Iso(wp);
+                }
+                SetPoly(gs.coneMesh, pts);
+            }
         }
     }
 
@@ -996,6 +1166,11 @@ public class Game : MonoBehaviour
         {
             float pulse = 0.22f + 0.10f * (0.5f + 0.5f * Mathf.Sin(Time.time * 3f));
             moonGlow.color = new Color(1f, 0.85f, 0.40f, pulse);
+        }
+        if (gemTransform != null && screen == GameScreen.Playing)
+        {
+            float pulse = 1.95f * (1f + 0.045f * Mathf.Sin(Time.time * 3.2f));
+            gemTransform.localScale = Vector3.one * pulse;
         }
         UpdateHud();
         UpdateWarningRing();
@@ -1128,13 +1303,16 @@ public class Game : MonoBehaviour
 
     void SetDragTarget(Vector2 screenPos)
     {
-        Vector3 world = cam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 10f));
-        // Offset above the fingertip so the thief is not hidden under it.
+        Vector3 scr = cam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 10f));
+        // Offset above the fingertip (screen space), then inverse-iso so
+        // drag direction on screen matches thief movement on screen.
+        var world = InverseIso(new Vector2(scr.x, scr.y + 0.75f));
         var target = new Vector2(
             Mathf.Clamp(world.x, -level.playfieldHalf.x, level.playfieldHalf.x),
-            Mathf.Clamp(world.y + 0.9f, -level.playfieldHalf.y, level.playfieldHalf.y));
+            Mathf.Clamp(world.y, -level.playfieldHalf.y, level.playfieldHalf.y));
         destination = target;
-        destMarker.position = new Vector3(target.x, target.y, 0f);
+        var ip = Iso(target);
+        destMarker.position = new Vector3(ip.x, ip.y, 0f);
         destMarker.gameObject.SetActive(true);
     }
 
@@ -1186,8 +1364,10 @@ public class Game : MonoBehaviour
 
     void SyncThief()
     {
-        float bob = dragMoving ? Mathf.Abs(Mathf.Sin(Time.time * 10f)) * 0.06f : 0f;
-        thief.position = new Vector3(thiefPos.x, thiefPos.y + bob, 0f);
+        float bob = dragMoving ? Mathf.Abs(Mathf.Sin(Time.time * 10f)) * 0.07f : 0f;
+        var ip = Iso(thiefPos);
+        thief.position = new Vector3(ip.x, ip.y + bob, 0f);
+        if (thiefRenderer != null) thiefRenderer.sortingOrder = DepthOrder(thiefPos.y);
         if (destination != null && Mathf.Abs(destination.Value.x - thiefPos.x) > 0.05f)
             thiefFacing = destination.Value.x > thiefPos.x ? 1f : -1f;
         if (thiefRenderer != null) thiefRenderer.flipX = thiefFacing < 0f;
@@ -1251,9 +1431,13 @@ public class Game : MonoBehaviour
     void UpdateHud()
     {
         if (hudText == null) return;
-        hudText.text = "Lv " + currentLevel + "   Moves " + moonMoves +
-                       "    Time " + elapsed.ToString("0.0") + "s" +
-                       "    Moon " + Mathf.RoundToInt(moonAngle) + " deg";
+        int stars = BestStars(currentLevel);
+        hudText.text = "LEVEL " + currentLevel + "  " +
+                       new string('\u2605', stars) + new string('\u2606', 3 - stars) +
+                       "    STEAL THE GEM!";
+        if (hintText != null)
+            hintText.text = level.hintText + "   Moves " + moonMoves +
+                            "  Time " + elapsed.ToString("0.0") + "s";
     }
 
     void UpdateWarningRing()
@@ -1269,9 +1453,8 @@ public class Game : MonoBehaviour
         for (int i = 0; i < warningRing.positionCount; i++)
         {
             float a = i / (float)warningRing.positionCount * Mathf.PI * 2f;
-            warningRing.SetPosition(i, new Vector3(
-                thiefPos.x + Mathf.Cos(a) * radius,
-                thiefPos.y + Mathf.Sin(a) * radius, 0f));
+            var rp = Iso(thiefPos + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * radius);
+            warningRing.SetPosition(i, new Vector3(rp.x, rp.y + 0.05f, 0f));
         }
     }
 }
