@@ -1,0 +1,13 @@
+# Unity generated folders (restored from CI cache; must not dirty the branch,
+# GameCI semantic versioning refuses uncommitted changes)
+Library/
+Temp/
+Logs/
+UserSettings/
+obj/
+Build/
+build/
+*.csproj
+*.sln
+*.apk
+*.aab
