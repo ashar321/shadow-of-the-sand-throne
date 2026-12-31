@@ -1,0 +1,49 @@
+name: Build Android APK (Shadow Thief)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'shadow-thief/**'
+      - '.github/workflows/shadow-thief-build.yml'
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    name: Shadow Thief Android Build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Cache Library
+        uses: actions/cache@v4
+        with:
+          path: shadow-thief/Library
+          key: Library-shadowthief-2022.3.62f1-${{ hashFiles('shadow-thief/Assets/**', 'shadow-thief/Packages/**', 'shadow-thief/ProjectSettings/**') }}
+          restore-keys: |
+            Library-shadowthief-2022.3.62f1-
+
+      - name: Build Android APK with Unity
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: shadow-thief
+          unityVersion: 2022.3.62f1
+          targetPlatform: Android
+          androidExportType: androidPackage
+          buildMethod: BuildScript.BuildAndroid
+          buildName: ShadowThief
+          buildsPath: build
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShadowThief-APK
+          path: build/Android/*.apk
+          if-no-files-found: error
