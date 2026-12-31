@@ -1,0 +1,16 @@
+# Godot 4
+.godot/
+*.import
+export.cfg
+*.translation
+
+# Builds / signing (never commit keystores)
+build/
+*.apk
+*.aab
+*.keystore
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
