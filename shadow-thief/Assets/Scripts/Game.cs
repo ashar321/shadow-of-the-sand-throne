@@ -4,7 +4,8 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 /// <summary>
-/// Shadow Thief - STEP 3: splash/menu/pause/win/caught screens, stars, save.
+/// Shadow Thief - STEP 4: 10 handmade levels + splash/menu/pause/win/caught,
+/// stars, save.
 /// Gameplay: shadows + drag-only movement + guard + invisible moon drag.
 /// Placeholder shapes, flat top-down, portrait. No shop / ads / art yet.
 /// Continue button is a disabled placeholder (dummy ad service comes later).
@@ -14,14 +15,26 @@ using UnityEngine.UI;
 /// </summary>
 public class Game : MonoBehaviour
 {
+    LevelData[] levels;
     LevelData level;
     Camera cam;
 
     // World objects
     Transform thief;
-    Transform guard;
-    Transform torchCone;
     Transform destMarker;
+    readonly List<GameObject> levelObjects = new List<GameObject>();
+
+    class GuardState
+    {
+        public GuardPatrol patrol;
+        public Transform body;
+        public Transform cone;
+        public Vector2 pos;
+        public Vector2 facing = Vector2.right;
+        public int waypoint;
+        public float waitTimer;
+    }
+    readonly List<GuardState> guardStates = new List<GuardState>();
     LineRenderer warningRing;
     readonly List<Transform> shadowQuads = new List<Transform>();
     Vector2[][] shadowPolys;               // current polygons: drawn AND collided
@@ -38,10 +51,6 @@ public class Game : MonoBehaviour
     float moonDragStartX;
     bool moonDragging;
     int moonFingerId = -2;
-    Vector2 guardPos;
-    Vector2 guardFacing = Vector2.right;
-    int guardWaypoint;
-    float guardWaitTimer;
     bool dragMoving;
     bool dragActive; // true only after finger moved past threshold (taps never move thief)
     Vector2 dragStartPos;
@@ -52,7 +61,7 @@ public class Game : MonoBehaviour
     enum GameScreen { Splash, Menu, Levels, Settings, Playing, Paused, Complete, Caught }
     GameScreen screen = GameScreen.Splash;
     float splashTimer;
-    const int TotalLevels = 10;            // placeholder grid; real levels in Step 4
+    const int TotalLevels = 10;            // Step 4: 10 handmade levels
     int currentLevel = 1;
     int unlockedLevel = 1;
     bool musicOn = true;
@@ -69,7 +78,9 @@ public class Game : MonoBehaviour
     GameObject pauseButtonObj;
     GameObject splashScreen, menuScreen, levelsScreen, settingsScreen;
     GameObject pauseScreen, completeScreen, caughtScreen;
-    Text completeStars, completeStats, caughtReason;
+    Text completeStars, completeStats, caughtReason, completeTitle, hintText;
+    Button nextButton;
+    Text nextButtonText;
     Text musicToggleText, soundToggleText;
     readonly List<Button> levelButtons = new List<Button>();
     readonly List<Text> levelButtonTexts = new List<Text>();
@@ -85,7 +96,8 @@ public class Game : MonoBehaviour
     void Awake()
     {
         LoadSave();
-        level = LevelData.CreateTestLevel();
+        levels = LevelData.CreateLevels();
+        level = levels[Mathf.Clamp(currentLevel, 1, TotalLevels) - 1];
         BuildCamera();
         BuildWorld();
         UpdateShadows();
@@ -218,35 +230,8 @@ public class Game : MonoBehaviour
 
         Shape("Floor", quadSprite, FloorColor, Vector2.zero,
               level.playfieldHalf * 2f, -10);
-        // Safe platforms
-        Shape("StartPlatform", circleSprite, SafeColor, level.startPos,
-              Vector2.one * level.safeRadius * 2f, -4);
-        Shape("GemPlatform", circleSprite, SafeColor, level.gemPos,
-              Vector2.one * level.safeRadius * 2f, -4);
-        // Gem (diamond = rotated square)
-        var gem = Shape("Gem", quadSprite, GemColor, level.gemPos, Vector2.one * 0.62f, 1);
-        gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
-
-        // Shadows: quad sprites exactly matching the collision polygon
-        // (rectangle: width 2*pillarRadius, length shadowLength, rotated to
-        // moon direction). SpriteRenderer rendering is guaranteed in builds,
-        // unlike a MeshRenderer with Sprites/Default (culled/stripped).
-        shadowPolys = new Vector2[level.pillars.Length][];
-        for (int i = 0; i < level.pillars.Length; i++)
-        {
-            var q = Shape("Shadow" + i, quadSprite, ShadowColor, level.pillars[i],
-                          new Vector2(level.pillarRadius * 2f, level.shadowLength), -5);
-            shadowQuads.Add(q.transform);
-        }
-
-        // Pillars on top of their shadows
-        for (int i = 0; i < level.pillars.Length; i++)
-        {
-            Shape("Pillar" + i, circleSprite, PillarColor, level.pillars[i],
-                  Vector2.one * level.pillarRadius * 2f, 0);
-            Shape("PillarTop" + i, circleSprite, new Color(0.78f, 0.76f, 0.88f),
-                  level.pillars[i], Vector2.one * level.pillarRadius * 1.25f, 1);
-        }
+        coneSprite = MakeConeSprite();
+        BuildLevelObjects();
 
         destMarker = Shape("Destination", circleSprite,
                            new Color(1f, 1f, 1f, 0.55f), Vector2.zero,
@@ -261,21 +246,6 @@ public class Game : MonoBehaviour
         mask.transform.SetParent(thief, false);
         mask.transform.localPosition = new Vector3(0f, 0.25f, 0f);
 
-        // Guard (red placeholder) + torch cone fan sprite. The cone sprite
-        // is a 60-degree fan (apex at centre, pointing +Y); scaled to
-        // 2*range and centred on the guard, rotated to facing.
-        coneSprite = MakeConeSprite();
-        torchCone = Shape("TorchCone", coneSprite,
-                          new Color(1f, 0.85f, 0.35f, 0.30f), Vector2.zero,
-                          Vector2.one * level.guardTorchRange * 2f, -3).transform;
-        guard = Shape("Guard", circleSprite, new Color(0.85f, 0.20f, 0.20f),
-                      level.guardWaypoints[0],
-                      Vector2.one * level.guardRadius * 2f, 3).transform;
-        var cap = Shape("GuardCap", quadSprite, new Color(0.55f, 0.08f, 0.08f),
-                        Vector2.zero, new Vector2(0.95f, 0.32f), 4);
-        cap.transform.SetParent(guard, false);
-        cap.transform.localPosition = new Vector3(0f, 0.42f, 0f);
-
         // Warning ring while exposed
         var ringGo = new GameObject("WarningRing");
         warningRing = ringGo.AddComponent<LineRenderer>();
@@ -286,6 +256,68 @@ public class Game : MonoBehaviour
         warningRing.positionCount = 40;
         warningRing.sortingOrder = 5;
         warningRing.enabled = false;
+    }
+
+    // Per-level objects (platforms, gem, shadows, pillars, guards) are
+    // rebuilt whenever the level changes; floor/thief/UI stay static.
+    void BuildLevelObjects()
+    {
+        foreach (var go in levelObjects) Destroy(go);
+        levelObjects.Clear();
+        shadowQuads.Clear();
+        guardStates.Clear();
+
+        levelObjects.Add(Shape("StartPlatform", circleSprite, SafeColor, level.startPos,
+              Vector2.one * level.safeRadius * 2f, -4));
+        levelObjects.Add(Shape("GemPlatform", circleSprite, SafeColor, level.gemPos,
+              Vector2.one * level.safeRadius * 2f, -4));
+        var gem = Shape("Gem", quadSprite, GemColor, level.gemPos, Vector2.one * 0.62f, 1);
+        gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
+        levelObjects.Add(gem);
+
+        // Shadows: quad sprites exactly matching the collision polygon
+        // (rectangle: width 2*pillarRadius, length shadowLength, rotated to
+        // moon direction). SpriteRenderer rendering is guaranteed in builds,
+        // unlike a MeshRenderer with Sprites/Default (culled/stripped).
+        shadowPolys = new Vector2[level.pillars.Length][];
+        for (int i = 0; i < level.pillars.Length; i++)
+        {
+            var q = Shape("Shadow" + i, quadSprite, ShadowColor, level.pillars[i],
+                          new Vector2(level.pillarRadius * 2f, level.shadowLength), -5);
+            shadowQuads.Add(q.transform);
+            levelObjects.Add(q);
+        }
+        for (int i = 0; i < level.pillars.Length; i++)
+        {
+            levelObjects.Add(Shape("Pillar" + i, circleSprite, PillarColor,
+                  level.pillars[i], Vector2.one * level.pillarRadius * 2f, 0));
+            levelObjects.Add(Shape("PillarTop" + i, circleSprite,
+                  new Color(0.78f, 0.76f, 0.88f), level.pillars[i],
+                  Vector2.one * level.pillarRadius * 1.25f, 1));
+        }
+
+        // Guards (0, 1 or 2): red placeholder + torch cone fan sprite.
+        // Cone sprite is a 60-degree fan (apex at centre, pointing +Y);
+        // scaled to 2*range, centred on the guard, rotated to facing.
+        foreach (var patrol in level.guards)
+        {
+            var gs = new GuardState { patrol = patrol };
+            var cone = Shape("TorchCone", coneSprite,
+                          new Color(1f, 0.85f, 0.35f, 0.30f), Vector2.zero,
+                          Vector2.one * patrol.torchRange * 2f, -3);
+            gs.cone = cone.transform;
+            levelObjects.Add(cone);
+            var body = Shape("Guard", circleSprite, new Color(0.85f, 0.20f, 0.20f),
+                      patrol.waypoints[0],
+                      Vector2.one * level.guardRadius * 2f, 3);
+            gs.body = body.transform;
+            levelObjects.Add(body);
+            var cap = Shape("GuardCap", quadSprite, new Color(0.55f, 0.08f, 0.08f),
+                        Vector2.zero, new Vector2(0.95f, 0.32f), 4);
+            cap.transform.SetParent(gs.body, false);
+            cap.transform.localPosition = new Vector3(0f, 0.42f, 0f);
+            guardStates.Add(gs);
+        }
     }
 
     Font UiFont()
@@ -381,7 +413,7 @@ public class Game : MonoBehaviour
         hudText = MakeText(hudBar.transform, "Moves 0   Time 0.0s   Moon 0 deg", 44, Color.white,
                            new Vector2(0f, 0.5f), new Vector2(1f, 1f),
                            new Vector2(16f, 0f), new Vector2(-16f, 0f));
-        MakeText(hudBar.transform, "Drag to move - stay in shadow!", 38,
+        hintText = MakeText(hudBar.transform, level.hintText, 38,
                  new Color(0.85f, 0.82f, 1f),
                  new Vector2(0f, 0f), new Vector2(1f, 0.5f),
                  new Vector2(16f, 0f), new Vector2(-16f, 0f));
@@ -543,7 +575,7 @@ public class Game : MonoBehaviour
         MakeButton(menuScreen.transform, "SETTINGS", 0.21f, 0.30f,
                    ShowSettings, gold: false);
 
-        // Level select placeholder: 10 levels, locked beyond unlocks.
+        // Level select: 10 handmade levels, locked beyond unlocks.
         levelsScreen = MakeScreen(parent, "Levels");
         MakeText(levelsScreen.transform, "SELECT LEVEL", 72, GoldColor,
                  new Vector2(0f, 0.84f), new Vector2(1f, 0.93f),
@@ -590,7 +622,7 @@ public class Game : MonoBehaviour
 
         // Level complete: stars + stats + Replay/Next/Menu.
         completeScreen = MakeScreen(parent, "Complete", 0.92f);
-        MakeText(completeScreen.transform, "LEVEL COMPLETE!", 76, GoldColor,
+        completeTitle = MakeText(completeScreen.transform, "LEVEL COMPLETE!", 76, GoldColor,
                  new Vector2(0f, 0.76f), new Vector2(1f, 0.87f),
                  Vector2.zero, Vector2.zero);
         completeStars = MakeText(completeScreen.transform, "", 120, GoldColor,
@@ -599,8 +631,9 @@ public class Game : MonoBehaviour
         completeStats = MakeText(completeScreen.transform, "", 46, Color.white,
                  new Vector2(0f, 0.53f), new Vector2(1f, 0.63f),
                  Vector2.zero, Vector2.zero);
-        MakeButton(completeScreen.transform, "NEXT", 0.38f, 0.475f,
-                   () => StartLevel(Mathf.Min(TotalLevels, currentLevel + 1)));
+        nextButton = MakeButton(completeScreen.transform, "NEXT", 0.38f, 0.475f,
+                   OnNextPressed);
+        nextButtonText = nextButton.GetComponentInChildren<Text>();
         MakeButton(completeScreen.transform, "REPLAY", 0.265f, 0.355f,
                    () => StartLevel(currentLevel), gold: false);
         MakeButton(completeScreen.transform, "MENU", 0.15f, 0.24f,
@@ -692,10 +725,17 @@ public class Game : MonoBehaviour
     void StartLevel(int lvl)
     {
         currentLevel = Mathf.Clamp(lvl, 1, TotalLevels);
-        // Step 4 brings real per-level layouts; until then every level
-        // uses the verified test layout.
+        level = levels[currentLevel - 1];
+        BuildLevelObjects();
+        if (hintText != null) hintText.text = level.hintText;
         ResetLevel();
         SetScreen(GameScreen.Playing);
+    }
+
+    void OnNextPressed()
+    {
+        if (currentLevel >= TotalLevels) ShowMenu();   // finished the game
+        else StartLevel(currentLevel + 1);
     }
 
     void PauseGame()
@@ -727,11 +767,14 @@ public class Game : MonoBehaviour
         finished = false;
         moonDragging = false;
         moonFingerId = -2;
-        guardPos = level.guardWaypoints[0];
-        guardWaypoint = 1 % level.guardWaypoints.Length;
-        guardWaitTimer = 0f;
-        guardFacing = (level.guardWaypoints[guardWaypoint] - guardPos).normalized;
-        SyncGuard();
+        foreach (var gs in guardStates)
+        {
+            gs.pos = gs.patrol.waypoints[0];
+            gs.waypoint = 1 % gs.patrol.waypoints.Length;
+            gs.waitTimer = 0f;
+            gs.facing = (gs.patrol.waypoints[gs.waypoint] - gs.pos).normalized;
+        }
+        SyncGuards();
         UpdateShadows();
         SyncThief();
     }
@@ -757,54 +800,60 @@ public class Game : MonoBehaviour
         moonIcon.anchoredPosition = new Vector2(t * 420f, 120f + 70f * (1f - t * t));
     }
 
-    void SyncGuard()
+    void SyncGuards()
     {
-        if (guard == null) return;
-        guard.position = new Vector3(guardPos.x, guardPos.y, 0f);
-        torchCone.position = new Vector3(guardPos.x, guardPos.y, 0f);
-        float ang = Mathf.Atan2(guardFacing.x, guardFacing.y) * Mathf.Rad2Deg;
-        torchCone.rotation = Quaternion.Euler(0f, 0f, -ang);
+        foreach (var gs in guardStates)
+        {
+            if (gs.body == null) continue;
+            gs.body.position = new Vector3(gs.pos.x, gs.pos.y, 0f);
+            gs.cone.position = new Vector3(gs.pos.x, gs.pos.y, 0f);
+            float ang = Mathf.Atan2(gs.facing.x, gs.facing.y) * Mathf.Rad2Deg;
+            gs.cone.rotation = Quaternion.Euler(0f, 0f, -ang);
+        }
     }
 
-    void UpdateGuard()
+    void UpdateGuards()
     {
-        if (guardWaitTimer > 0f)
+        foreach (var gs in guardStates)
         {
-            guardWaitTimer -= Time.deltaTime;
-            SyncGuard();
-            return;
+            if (gs.waitTimer > 0f) { gs.waitTimer -= Time.deltaTime; continue; }
+            Vector2 target = gs.patrol.waypoints[gs.waypoint];
+            Vector2 to = target - gs.pos;
+            float step = gs.patrol.speed * Time.deltaTime;
+            if (to.magnitude <= step)
+            {
+                gs.pos = target;
+                gs.waitTimer = gs.patrol.waitTime;
+                gs.waypoint = (gs.waypoint + 1) % gs.patrol.waypoints.Length;
+            }
+            else
+            {
+                gs.facing = to.normalized;
+                gs.pos += gs.facing * step;
+            }
         }
-        Vector2 target = level.guardWaypoints[guardWaypoint];
-        Vector2 to = target - guardPos;
-        float step = level.guardSpeed * Time.deltaTime;
-        if (to.magnitude <= step)
-        {
-            guardPos = target;
-            guardWaitTimer = level.guardWaitTime;
-            guardWaypoint = (guardWaypoint + 1) % level.guardWaypoints.Length;
-        }
-        else
-        {
-            guardFacing = to.normalized;
-            guardPos += guardFacing * step;
-        }
-        SyncGuard();
+        SyncGuards();
     }
 
     bool TorchCatchesThief()
     {
-        Vector2 to = thiefPos - guardPos;
-        if (to.magnitude > level.guardTorchRange || to.magnitude < 0.0001f) return false;
-        if (Vector2.Angle(guardFacing, to) > level.guardTorchAngle * 0.5f) return false;
-        // Pillar blocks line of sight: segment-circle test.
-        foreach (var pillar in level.pillars)
+        foreach (var gs in guardStates)
         {
-            Vector2 ab = to;
-            float t = Mathf.Clamp01(Vector2.Dot(pillar - guardPos, ab) / ab.sqrMagnitude);
-            Vector2 closest = guardPos + ab * t;
-            if (Vector2.Distance(closest, pillar) < level.pillarRadius) return false;
+            Vector2 to = thiefPos - gs.pos;
+            if (to.magnitude > gs.patrol.torchRange || to.magnitude < 0.0001f) continue;
+            if (Vector2.Angle(gs.facing, to) > gs.patrol.torchAngle * 0.5f) continue;
+            // Pillar blocks line of sight: segment-circle test.
+            bool blocked = false;
+            foreach (var pillar in level.pillars)
+            {
+                float t = Mathf.Clamp01(Vector2.Dot(pillar - gs.pos, to) / to.sqrMagnitude);
+                Vector2 closest = gs.pos + to * t;
+                if (Vector2.Distance(closest, pillar) < level.pillarRadius)
+                { blocked = true; break; }
+            }
+            if (!blocked) return true;
         }
-        return true;
+        return false;
     }
 
     bool IsSafe(Vector2 pos)
@@ -828,7 +877,7 @@ public class Game : MonoBehaviour
             elapsed += Time.deltaTime;
             HandleDrag();
             MoveThief();
-            UpdateGuard();
+            UpdateGuards();
             CheckExposureAndWin();
         }
         if (moonGlow != null)
@@ -1040,8 +1089,15 @@ public class Game : MonoBehaviour
             if (completeStars != null)
                 completeStars.text = new string('*', stars) +
                                      new string('-', 3 - stars);
+            bool lastLevel = currentLevel >= TotalLevels;
+            if (completeTitle != null)
+                completeTitle.text = lastLevel ? "YOU STOLE THEM ALL!" : "LEVEL COMPLETE!";
+            if (nextButtonText != null)
+                nextButtonText.text = lastLevel ? "MENU" : "NEXT";
             if (completeStats != null)
-                completeStats.text = "Level " + currentLevel +
+                completeStats.text = (lastLevel
+                    ? "All 10 gems stolen. Master thief!\n" : "")
+                    + "Level " + currentLevel + " - " + level.levelTitle +
                     "   Time " + elapsed.ToString("0.0") + "s" +
                     "   Moon moves " + moonMoves;
             destMarker.gameObject.SetActive(false);
