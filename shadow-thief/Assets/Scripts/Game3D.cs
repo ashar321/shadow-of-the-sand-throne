@@ -623,7 +623,7 @@ public class Game3D : MonoBehaviour
         var mr = go.AddComponent<MeshRenderer>();
         mr.material = mat;
         mr.shadowCastingMode = ShadowCastingMode.Off;
-        mr.receiveShadow = false;
+        mr.receiveShadows = false;
         return mesh;
     }
 
@@ -660,7 +660,7 @@ public class Game3D : MonoBehaviour
         var mr = go.AddComponent<MeshRenderer>();
         mr.material = new Material(Shader.Find("Sprites/Default"));
         mr.shadowCastingMode = ShadowCastingMode.Off;
-        mr.receiveShadow = false;
+        mr.receiveShadows = false;
     }
 
     // Soft-edged shadow quad: outer ring = exact safe polygon (translucent
@@ -878,7 +878,7 @@ public class Game3D : MonoBehaviour
         var mr = cs.AddComponent<MeshRenderer>();
         mr.material = new Material(Shader.Find("Sprites/Default"));
         mr.shadowCastingMode = ShadowCastingMode.Off;
-        mr.receiveShadow = false;
+        mr.receiveShadows = false;
     }
 
     Transform Limb(Transform parent, Vector3 hip, Material mat, float len = 0.42f)
