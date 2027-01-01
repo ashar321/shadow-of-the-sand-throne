@@ -943,7 +943,7 @@ public class Game3D : MonoBehaviour
         return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f));
     }
 
-    static RectTransform Rect(GameObject go, Vector2 aMin, Vector2 aMax,
+    static RectTransform SetRect(GameObject go, Vector2 aMin, Vector2 aMax,
                               Vector2 oMin, Vector2 oMax)
     {
         var rt = (RectTransform)go.transform;
@@ -964,7 +964,7 @@ public class Game3D : MonoBehaviour
                     Vector2 aMin, Vector2 aMax, Vector2 oMin, Vector2 oMax)
     {
         var go = UIObject(name, parent);
-        Rect(go, aMin, aMax, oMin, oMax);
+        SetRect(go, aMin, aMax, oMin, oMax);
         var img = go.AddComponent<Image>();
         img.sprite = sprite;
         img.color = color;
@@ -976,7 +976,7 @@ public class Game3D : MonoBehaviour
                   Vector2 aMin, Vector2 aMax, Vector2 oMin, Vector2 oMax)
     {
         var go = UIObject("Text", parent);
-        Rect(go, aMin, aMax, oMin, oMax);
+        SetRect(go, aMin, aMax, oMin, oMax);
         var t = go.AddComponent<Text>();
         t.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         t.text = text;
@@ -997,7 +997,7 @@ public class Game3D : MonoBehaviour
         img.sprite = quadSprite;
         img.color = gold ? Gold : new Color(0.30f, 0.22f, 0.55f, 1f);
         img.raycastTarget = true;
-        Rect(go, new Vector2(0.22f, yMin), new Vector2(0.78f, yMax),
+        SetRect(go, new Vector2(0.22f, yMin), new Vector2(0.78f, yMax),
              Vector2.zero, Vector2.zero);
         var btn = go.AddComponent<Button>();
         btn.targetGraphic = img;
@@ -1129,7 +1129,7 @@ public class Game3D : MonoBehaviour
         oImg.sprite = quadSprite;
         oImg.color = new Color(0.08f, 0.06f, 0.20f, 0.90f);
         oImg.raycastTarget = true;
-        Rect(overlay, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+        SetRect(overlay, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
         overlayTitle = MakeText(overlay.transform, "", 84, Gold,
                        new Vector2(0f, 0.66f), new Vector2(1f, 0.78f),
                        Vector2.zero, Vector2.zero);
