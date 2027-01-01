@@ -153,6 +153,7 @@ public class Game : MonoBehaviour
     RectTransform panelRect;
     RectTransform hudRect;
     GameObject hudBarObj;
+    GameObject canvasGoRef;
     GameObject moonZoneObj;
     GameObject pauseButtonObj;
     GameObject splashScreen, menuScreen, levelsScreen, settingsScreen;
@@ -739,6 +740,7 @@ public class Game : MonoBehaviour
         }
 
         var canvasGo = new GameObject("Canvas", typeof(RectTransform));
+        canvasGoRef = canvasGo;
         var canvas = canvasGo.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         canvas.sortingOrder = 10;
@@ -923,8 +925,8 @@ public class Game : MonoBehaviour
                                  Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
                                  Vector2.zero, Vector2.zero);
             hero.preserveAspect = true;
-            hero.rectTransform.sizeDelta = new Vector2(430f, 640f);
-            hero.rectTransform.anchoredPosition = new Vector2(0f, -560f);
+            hero.rectTransform.sizeDelta = new Vector2(360f, 540f);
+            hero.rectTransform.anchoredPosition = new Vector2(0f, -680f);
         }
         MakeText(menuScreen.transform, "SHADOW", 118, GoldColor,
                  new Vector2(0f, 0.74f), new Vector2(1f, 0.86f),
@@ -936,11 +938,13 @@ public class Game : MonoBehaviour
                  new Color(0.85f, 0.82f, 1f),
                  new Vector2(0f, 0.58f), new Vector2(1f, 0.64f),
                  Vector2.zero, Vector2.zero);
-        MakeButton(menuScreen.transform, "PLAY", 0.44f, 0.535f,
+        MakeButton(menuScreen.transform, "PLAY", 0.50f, 0.585f,
                    () => StartLevel(currentLevel));
-        MakeButton(menuScreen.transform, "LEVELS", 0.325f, 0.415f,
+        MakeButton(menuScreen.transform, "3D PROTOTYPE", 0.405f, 0.49f,
+                   Start3DPrototype, gold: false);
+        MakeButton(menuScreen.transform, "LEVELS", 0.31f, 0.395f,
                    ShowLevels, gold: false);
-        MakeButton(menuScreen.transform, "SETTINGS", 0.21f, 0.30f,
+        MakeButton(menuScreen.transform, "SETTINGS", 0.215f, 0.30f,
                    ShowSettings, gold: false);
 
         // Level select: 10 handmade levels, locked beyond unlocks.
@@ -1061,6 +1065,25 @@ public class Game : MonoBehaviour
         if (hudBarObj != null) hudBarObj.SetActive(inGame);
         if (moonZoneObj != null) moonZoneObj.SetActive(inGame);
         if (pauseButtonObj != null) pauseButtonObj.SetActive(next == GameScreen.Playing);
+    }
+
+    // 3D level-1 prototype (visual comparison). 2D game stays intact:
+    // hide its canvas/camera, disable its Update, restore on exit.
+    void Start3DPrototype()
+    {
+        if (canvasGoRef != null) canvasGoRef.SetActive(false);
+        if (cam != null) cam.enabled = false;
+        enabled = false;
+        var go = new GameObject("ShadowThief3DPrototype");
+        var proto = go.AddComponent<Game3D>();
+        proto.onExitToMenu = () =>
+        {
+            if (canvasGoRef != null) canvasGoRef.SetActive(true);
+            if (cam != null) cam.enabled = true;
+            enabled = true;
+            ShowMenu();
+        };
+        proto.Init();
     }
 
     void ShowSplash() { splashTimer = 0f; SetScreen(GameScreen.Splash); }
