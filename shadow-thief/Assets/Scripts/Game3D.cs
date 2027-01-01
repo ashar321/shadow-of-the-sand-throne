@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using UnityEngine.Rendering;
 
 /// <summary>
 /// Shadow Thief 3D PROTOTYPE (level 1 only, for visual comparison).
@@ -51,7 +52,6 @@ public class Game3D : MonoBehaviour
     float walkPhase;
     float facingYaw = -160f;   // face toward camera at idle (see MoveThief)
     Transform gemObj;
-    float thiefFlip = 1f;
     readonly List<Mesh> shadowMeshes = new List<Mesh>();
     MeshRenderer warningRing;
     Material warningMat;
@@ -71,7 +71,7 @@ public class Game3D : MonoBehaviour
         // BFS-verified (grid 0.06, pillar collision included) to have a
         // continuous pure-shadow route start -> gem at moon angle +30
         // with shadowLength 5.5 and shadows starting at the pillar base.
-        level.pillars = new[]
+        level.pillars = new Vector2[]
         {
             new Vector2(-0.85f, -3.8f), new Vector2(0.85f, -2.28f),
             new Vector2(-0.85f, -0.76f), new Vector2(0.85f, 0.76f),
@@ -169,7 +169,7 @@ public class Game3D : MonoBehaviour
         {
             tris.Add(0); tris.Add(1 + (i + 1) % seg); tris.Add(1 + i);
         }
-        var mesh = new Mesh { vertices = verts.ToArray(), triangles = tris.ToArray() };
+        Mesh mesh = new Mesh(); mesh.vertices = verts.ToArray(); mesh.triangles = tris.ToArray();
         mesh.RecalculateNormals();
         go.AddComponent<MeshFilter>().mesh = mesh;
         go.AddComponent<MeshRenderer>().material = m;
@@ -210,7 +210,7 @@ public class Game3D : MonoBehaviour
         RenderSettings.fogMode = FogMode.ExponentialSquared;
         RenderSettings.fogColor = new Color(0.06f, 0.06f, 0.16f);
         RenderSettings.fogDensity = 0.008f;
-        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+        RenderSettings.ambientMode = AmbientMode.Flat;
         RenderSettings.ambientLight = new Color(0.34f, 0.36f, 0.50f);
 
         var moonGo = new GameObject("Moonlight");
@@ -235,9 +235,9 @@ public class Game3D : MonoBehaviour
         float botFrac = 300f / 1920f + safe.yMin / Mathf.Max(1, Screen.height);
         float availH = Mathf.Max(0.4f, 1f - topFrac - botFrac);
         float ex = 0f, ey = 0f;
-        foreach (float x in new[] { -3.9f, 3.9f })
+        foreach (float x in new float[] { -3.9f, 3.9f })
         foreach (float y in new[] { 0f, 4.3f })
-        foreach (float z in new[] { -6.7f, 7.3f })
+        foreach (float z in new float[] { -6.7f, 7.3f })
         {
             var local = cam.transform.InverseTransformPoint(new Vector3(x, y, z));
             ex = Mathf.Max(ex, Mathf.Abs(local.x));
@@ -269,7 +269,7 @@ public class Game3D : MonoBehaviour
         Box("OuterGround", t, new Vector3(0f, -0.34f, 0f),
             new Vector3(42f, 0.3f, 42f), Mat(new Color(0.11f, 0.12f, 0.22f)));
         // Large stone slabs (real 3D tiles with grout gaps, alternating tone).
-        var slabMats = new[]
+        Material[] slabMats = new Material[]
         {
             Mat(new Color(0.38f, 0.40f, 0.54f)),
             Mat(new Color(0.33f, 0.35f, 0.49f)),
@@ -317,7 +317,7 @@ public class Game3D : MonoBehaviour
              1.55f, 0.75f, stoneDark, 4).transform.localScale =
              new Vector3(1.35f, 1f, 0.28f);
         var winMat = Mat(new Color(1f, 0.78f, 0.40f), 1.5f);
-        foreach (float wx in new[] { -3.2f, -1.7f, 1.7f, 3.2f })
+        foreach (float wx in new float[] { -3.2f, -1.7f, 1.7f, 3.2f })
         {
             Box("Window", facade.transform, new Vector3(wx, 1.95f, -0.38f),
                 new Vector3(0.62f, 1.2f, 0.08f), winMat);
@@ -326,14 +326,14 @@ public class Game3D : MonoBehaviour
             Box("WindowSill", facade.transform, new Vector3(wx, 1.3f, -0.42f),
                 new Vector3(0.8f, 0.1f, 0.16f), stoneDark);
         }
-        foreach (float cx in new[] { -2.45f, 2.45f })
+        foreach (float cx in new float[] { -2.45f, 2.45f })
             BuildPillarVisual(t, new Vector2(cx, 6.0f), 2.75f, decorative: true);
 
         // Archway in the back-left, built from posts + lintel + arch trim.
         var arch = new GameObject("Archway");
         arch.transform.SetParent(t, false);
         arch.transform.position = new Vector3(-2.35f, 0f, 6.05f);
-        foreach (float ax in new[] { -0.62f, 0.62f })
+        foreach (float ax in new float[] { -0.62f, 0.62f })
         {
             Box("ArchPost", arch.transform, new Vector3(ax, 1.05f, 0f),
                 new Vector3(0.42f, 2.1f, 0.42f), stone);
@@ -408,7 +408,7 @@ public class Game3D : MonoBehaviour
         var g = new GameObject("IronGate");
         g.transform.SetParent(parent, false);
         g.transform.position = W(pos);
-        foreach (float px in new[] { -1.02f, 1.02f })
+        foreach (float px in new float[] { -1.02f, 1.02f })
         {
             Box("GatePost", g.transform, new Vector3(px, 0.95f, 0f),
                 new Vector3(0.46f, 1.9f, 0.46f), stone);
@@ -431,7 +431,7 @@ public class Game3D : MonoBehaviour
                 Cone("GateSpike", g.transform, new Vector3(x, h + 0.12f, 0f),
                      0.055f, 0.2f, iron, 6);
             }
-            foreach (float ry in new[] { 0.35f, 1.05f })
+            foreach (float ry in new float[] { 0.35f, 1.05f })
                 Box("GateRail", g.transform,
                     new Vector3(x0 + 0.375f, ry, 0f),
                     new Vector3(0.82f, 0.07f, 0.06f), iron);
@@ -504,8 +504,8 @@ public class Game3D : MonoBehaviour
              0.3f, 0.24f, iron, 4).transform.rotation = Quaternion.Euler(0f, 45f, 0f);
         Box("LampGlass", g.transform, new Vector3(lampX, 1.42f, z),
             new Vector3(0.34f, 0.46f, 0.34f), glass);
-        foreach (float dx in new[] { -0.17f, 0.17f })
-        foreach (float dz in new[] { -0.17f, 0.17f })
+        foreach (float dx in new float[] { -0.17f, 0.17f })
+        foreach (float dz in new float[] { -0.17f, 0.17f })
             Box("LampFrame", g.transform, new Vector3(lampX + dx, 1.42f, z + dz),
                 new Vector3(0.05f, 0.5f, 0.05f), iron);
         Box("LampBase", g.transform, new Vector3(lampX, 1.16f, z),
@@ -539,7 +539,7 @@ public class Game3D : MonoBehaviour
         Cyl("Trunk", g.transform, new Vector3(0f, 0.68f, 0f), 0.1f, 0.3f,
             Mat(new Color(0.32f, 0.22f, 0.14f)));
         // Layered cypress foliage: stacked cones, widest at the bottom.
-        var greens = new[]
+        Material[] greens = new Material[]
         {
             Mat(new Color(0.14f, 0.33f, 0.17f)),
             Mat(new Color(0.17f, 0.38f, 0.19f)),
@@ -622,7 +622,7 @@ public class Game3D : MonoBehaviour
         go.AddComponent<MeshFilter>().mesh = mesh;
         var mr = go.AddComponent<MeshRenderer>();
         mr.material = mat;
-        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        mr.shadowCastingMode = ShadowCastingMode.Off;
         mr.receiveShadow = false;
         return mesh;
     }
@@ -654,12 +654,12 @@ public class Game3D : MonoBehaviour
             tris.Add(1 + i); tris.Add(1 + seg + i); tris.Add(1 + seg + n);
             tris.Add(1 + i); tris.Add(1 + seg + n); tris.Add(1 + n);
         }
-        var mesh = new Mesh { vertices = verts, triangles = tris.ToArray(), colors = cols };
+        Mesh mesh = new Mesh(); mesh.vertices = verts; mesh.triangles = tris.ToArray(); mesh.colors = cols;
         mesh.RecalculateBounds();
         go.AddComponent<MeshFilter>().mesh = mesh;
         var mr = go.AddComponent<MeshRenderer>();
         mr.material = new Material(Shader.Find("Sprites/Default"));
-        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        mr.shadowCastingMode = ShadowCastingMode.Off;
         mr.receiveShadow = false;
     }
 
@@ -743,7 +743,7 @@ public class Game3D : MonoBehaviour
         Cyl("GemCup", g.transform, new Vector3(0f, 1.22f, 0f), 0.42f, 0.1f, stoneDark);
         // Roped barrier around the platform.
         var ropeMat = Mat(new Color(0.62f, 0.12f, 0.18f));
-        var posts = new[]
+        Vector3[] posts = new Vector3[]
         {
             new Vector3(-0.68f, 0f, -0.68f), new Vector3(0.68f, 0f, -0.68f),
             new Vector3(0.68f, 0f, 0.68f), new Vector3(-0.68f, 0f, 0.68f)
@@ -770,7 +770,7 @@ public class Game3D : MonoBehaviour
         gemObj = new GameObject("Gem").transform;
         gemObj.SetParent(g.transform, false);
         gemObj.localPosition = new Vector3(0f, 1.62f, 0f);
-        var verts = new[]
+        Vector3[] verts = new Vector3[]
         {
             new Vector3(0f, 0.4f, 0f), new Vector3(0f, -0.52f, 0f),
             new Vector3(0.4f, 0.04f, 0f), new Vector3(0f, 0.04f, 0.4f),
@@ -783,7 +783,7 @@ public class Game3D : MonoBehaviour
             tris.Add(0); tris.Add(b); tris.Add(a);
             tris.Add(1); tris.Add(a); tris.Add(b);
         }
-        var gemMesh = new Mesh { vertices = verts, triangles = tris.ToArray() };
+        Mesh gemMesh = new Mesh(); gemMesh.vertices = verts; gemMesh.triangles = tris.ToArray();
         gemMesh.RecalculateNormals();
         gemObj.gameObject.AddComponent<MeshFilter>().mesh = gemMesh;
         gemObj.gameObject.AddComponent<MeshRenderer>().material =
@@ -791,12 +791,12 @@ public class Game3D : MonoBehaviour
         var gl = new GameObject("GemLight");
         gl.transform.SetParent(g.transform, false);
         gl.transform.localPosition = new Vector3(0f, 1.75f, 0f);
-        var light = gl.AddComponent<Light>();
-        light.type = LightType.Point;
-        light.color = new Color(0.2f, 0.95f, 0.85f);
-        light.intensity = 1.1f;
-        light.range = 4.5f;
-        light.shadows = LightShadows.None;
+        Light gemLight = gl.AddComponent<Light>();
+        gemLight.type = LightType.Point;
+        gemLight.color = new Color(0.2f, 0.95f, 0.85f);
+        gemLight.intensity = 1.1f;
+        gemLight.range = 4.5f;
+        gemLight.shadows = LightShadows.None;
     }
 
     // Chibi thief, real 3D: shoes on the ground, legs, cloak + cape,
@@ -872,12 +872,12 @@ public class Game3D : MonoBehaviour
         {
             tris.Add(0); tris.Add(1 + i); tris.Add(1 + (i + 1) % seg);
         }
-        var mesh = new Mesh { vertices = verts, triangles = tris.ToArray(), colors = cols };
+        Mesh mesh = new Mesh(); mesh.vertices = verts; mesh.triangles = tris.ToArray(); mesh.colors = cols;
         mesh.RecalculateBounds();
         cs.AddComponent<MeshFilter>().mesh = mesh;
         var mr = cs.AddComponent<MeshRenderer>();
         mr.material = new Material(Shader.Find("Sprites/Default"));
-        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        mr.shadowCastingMode = ShadowCastingMode.Off;
         mr.receiveShadow = false;
     }
 
@@ -1012,7 +1012,7 @@ public class Game3D : MonoBehaviour
     {
         circleSprite = MakeSprite(true);
         quadSprite = MakeSprite(false);
-        if (FindObjectOfType<EventSystem>() == null)
+        if (EventSystem.current == null)
         {
             var es = new GameObject("EventSystem");
             es.AddComponent<EventSystem>();
@@ -1341,7 +1341,6 @@ public class Game3D : MonoBehaviour
             if (dist > 0.05f)
             {
                 float step = Mathf.Min(dist, level.moveSpeed * dt);
-                if (Mathf.Abs(to.x) > 0.08f) thiefFlip = to.x > 0f ? 1f : -1f;
                 thiefPos += to.normalized * step;
                 moving = true;
                 float moveYaw = Mathf.Atan2(to.x, to.y) * Mathf.Rad2Deg;
