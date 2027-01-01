@@ -51,6 +51,14 @@ public class Game3D : MonoBehaviour
     float walkPhase;
     float facingYaw = -160f;   // face toward camera at idle (see MoveThief)
     Transform gemObj;
+    // Generated/user concept-art billboards (see ASSETS-3D.md).
+    readonly List<Transform> billboards = new List<Transform>();
+    SpriteRenderer thiefSpriteR;
+    Sprite thiefIdleSprite, thiefWalkSprite;
+    bool thiefMoving;
+    float thiefFlip = 1f;
+    Transform gemSpriteT;
+    float gemSpriteBaseY;
     readonly List<Mesh> shadowMeshes = new List<Mesh>();
     readonly List<Mesh> shadowEdgeMeshes = new List<Mesh>();
     MeshRenderer warningRing;
@@ -174,6 +182,66 @@ public class Game3D : MonoBehaviour
 
     static Vector3 W(Vector2 v, float y = 0f) { return new Vector3(v.x, y, v.y); }
 
+    // Sprites/textures ship as base64 TextAssets (same route as Game.cs).
+    static Texture2D LoadTex(string name, bool mirror = false)
+    {
+        var asset = Resources.Load<TextAsset>("Sprites/" + name);
+        if (asset == null) return null;
+        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+        if (!tex.LoadImage(System.Convert.FromBase64String(asset.text))) return null;
+        tex.wrapMode = mirror ? TextureWrapMode.Mirror : TextureWrapMode.Repeat;
+        tex.filterMode = FilterMode.Bilinear;
+        return tex;
+    }
+
+    static Sprite LoadSprite3D(string name, float pivotY = 0.02f)
+    {
+        var tex = LoadTex(name);
+        if (tex == null) return null;
+        tex.wrapMode = TextureWrapMode.Clamp;
+        return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
+                             new Vector2(0.5f, pivotY), tex.height);
+    }
+
+    // Billboard sprite standing on the ground at pos; height in world
+    // units, optional explicit width (pillar base = collision diameter).
+    Transform Billboard(string name, Transform parent, Vector2 pos,
+                        Sprite sprite, float height, float width = -1f)
+    {
+        if (sprite == null) return null;
+        var go = new GameObject(name);
+        go.transform.SetParent(parent, false);
+        go.transform.position = W(pos);
+        float aspect = sprite.rect.width / sprite.rect.height;
+        float w = width > 0f ? width : height * aspect;
+        go.transform.localScale = new Vector3(w / aspect, height, 1f);
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        FaceCamera(go.transform);
+        billboards.Add(go.transform);
+        return go.transform;
+    }
+
+    void FaceCamera(Transform tr)
+    {
+        if (cam == null) return;
+        var target = cam.transform.position;
+        target.y = tr.position.y;
+        if ((target - tr.position).sqrMagnitude > 0.001f)
+            tr.LookAt(target);
+    }
+
+    Material TexMat(string name, Vector2 scale, Color tint)
+    {
+        var tex = LoadTex(name, mirror: true);
+        if (tex == null) return Mat(tint);
+        var m = new Material(baseMat);
+        m.mainTexture = tex;
+        m.mainTextureScale = scale;
+        m.color = tint;
+        return m;
+    }
+
     // ---------- scene ----------
 
     void BuildCameraAndLights()
@@ -185,6 +253,8 @@ public class Game3D : MonoBehaviour
         cam.backgroundColor = new Color(0.05f, 0.05f, 0.14f);
         float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
         cam.fieldOfView = aspect < 0.55f ? 62f : 56f;
+        cam.orthographic = true;
+        cam.orthographicSize = aspect < 0.55f ? 8.1f : 7.2f;
         cam.nearClipPlane = 0.1f;
         cam.farClipPlane = 80f;
         // Angled isometric like the concept: ~53 degree pitch with a
@@ -235,24 +305,18 @@ public class Game3D : MonoBehaviour
         // Surrounding ground so the courtyard never floats on void.
         Box("OuterGround", t, new Vector3(0f, -0.32f, 0f),
             new Vector3(40f, 0.3f, 40f), Mat(new Color(0.13f, 0.14f, 0.24f)));
-        // Large stone slabs, 1.4u each, alternating moonlit slate.
-        for (int ix = 0; ix < 5; ix++)
-        for (int iz = 0; iz < 9; iz++)
-        {
-            float x = -2.8f + ix * 1.4f;
-            float z = -5.6f + iz * 1.4f;
-            var m = ((ix + iz) % 2 == 0) ? slabA : slabB;
-            if ((ix * 7 + iz * 3) % 11 == 0) m = slabC;
-            Box("Slab", t, new Vector3(x, -0.06f, z),
-                new Vector3(1.36f, 0.12f, 1.36f), m);
-        }
+        // Generated large-slab stone floor texture (mirrored tiling).
+        Box("CourtyardFloor", t, new Vector3(0f, -0.06f, 0f),
+            new Vector3(7.0f, 0.12f, 12.6f),
+            TexMat("gen_floor", new Vector2(2f, 3.5f), Color.white));
         // Gold-edged border.
         var goldTrim = Mat(new Color(0.72f, 0.55f, 0.22f), 0.15f);
         Box("BorderL", t, new Vector3(-3.58f, 0.02f, 0f), new Vector3(0.14f, 0.16f, 12.8f), goldTrim);
         Box("BorderR", t, new Vector3(3.58f, 0.02f, 0f), new Vector3(0.14f, 0.16f, 12.8f), goldTrim);
         Box("BorderB", t, new Vector3(0f, 0.02f, -6.38f), new Vector3(7.3f, 0.16f, 0.14f), goldTrim);
 
-        var wallMat = Mat(new Color(0.42f, 0.42f, 0.52f));
+        var wallMat = TexMat("gen_walltex", new Vector2(6f, 1f),
+                             new Color(0.75f, 0.75f, 0.9f));
         var wallDark = Mat(new Color(0.34f, 0.34f, 0.44f));
         var roofMat = Mat(new Color(0.38f, 0.20f, 0.22f));
 
@@ -296,6 +360,18 @@ public class Game3D : MonoBehaviour
         }
         foreach (float cx in new[] { -2.35f, 2.35f })
             BuildPillarVisual(t, new Vector2(cx, 6.55f), 2.9f, decorative: true);
+        // Generated museum facade + archway + user gate/wall as billboards
+        // behind the gem end (separate objects, never a flat background).
+        Billboard("MuseumFacade", t, new Vector2(1.15f, 7.15f),
+                  LoadSprite3D("gen_facade"), 4.6f);
+        Billboard("Archway", t, new Vector2(-2.75f, 6.15f),
+                  LoadSprite3D("gen_archway"), 3.0f);
+        Billboard("IronGate", t, new Vector2(-3.15f, -6.55f),
+                  LoadSprite3D("user_gate"), 2.2f);
+        Billboard("WallSegL", t, new Vector2(-3.85f, -3.4f),
+                  LoadSprite3D("gen_wallseg"), 1.35f);
+        Billboard("WallSegR", t, new Vector2(3.85f, 2.6f),
+                  LoadSprite3D("gen_wallseg"), 1.35f);
 
         // Archway on the back-left.
         Box("ArchPostL", t, new Vector3(-3.55f, 1.1f, 5.2f),
@@ -332,6 +408,8 @@ public class Game3D : MonoBehaviour
 
     void BuildStatue(Transform parent, Vector2 pos)
     {
+        if (Billboard("Statue", parent, pos,
+                      LoadSprite3D("user_statue"), 2.05f) != null) return;
         var stone = Mat(new Color(0.55f, 0.56f, 0.64f));
         var g = new GameObject("Statue");
         g.transform.SetParent(parent, false);
@@ -346,6 +424,23 @@ public class Game3D : MonoBehaviour
 
     void BuildLantern(Transform parent, Vector2 pos, bool realLight)
     {
+        if (Billboard("Lantern", parent, pos,
+                      LoadSprite3D("user_lantern"), 1.55f) != null)
+        {
+            if (realLight)
+            {
+                var lgo2 = new GameObject("LanternLight");
+                lgo2.transform.SetParent(parent, false);
+                lgo2.transform.position = W(pos, 1.25f);
+                var l2 = lgo2.AddComponent<Light>();
+                l2.type = LightType.Point;
+                l2.color = new Color(1f, 0.72f, 0.38f);
+                l2.intensity = 0.85f; l2.range = 4.2f;
+                l2.shadows = LightShadows.None;
+                lanternLights.Add(l2);
+            }
+            return;
+        }
         var iron = Mat(new Color(0.16f, 0.15f, 0.20f));
         var glass = Mat(new Color(1f, 0.76f, 0.38f), 1.8f);
         var g = new GameObject("Lantern");
@@ -372,6 +467,8 @@ public class Game3D : MonoBehaviour
 
     void BuildTree(Transform parent, Vector2 pos)
     {
+        if (Billboard("Cypress", parent, pos,
+                      LoadSprite3D("user_tree"), 1.9f) != null) return;
         var g = new GameObject("Tree");
         g.transform.SetParent(parent, false);
         g.transform.position = W(pos);
@@ -388,6 +485,12 @@ public class Game3D : MonoBehaviour
     void BuildPillarVisual(Transform parent, Vector2 pos, float height,
                            bool decorative = false)
     {
+        if (!decorative)
+        {
+            float baseW2 = level.pillarRadius * 2f;
+            if (Billboard("Pillar", parent, pos, LoadSprite3D("gen_pillar"),
+                          height + 0.55f, baseW2) != null) return;
+        }
         var stone = Mat(new Color(0.62f, 0.62f, 0.70f));
         var stoneDark = Mat(new Color(0.50f, 0.50f, 0.60f));
         var g = new GameObject(decorative ? "FacadeColumn" : "Pillar");
@@ -501,6 +604,28 @@ public class Game3D : MonoBehaviour
     void BuildGemPlatform()
     {
         var t = root.transform;
+        var platform = Billboard("RopedPlatform", t, level.gemPos,
+                                 LoadSprite3D("gen_platform"), 1.55f, 2.7f);
+        if (platform != null)
+        {
+            var gemSprite = LoadSprite3D("user_gem", 0.5f);
+            if (gemSprite != null)
+            {
+                gemSpriteT = Billboard("GemSprite", t, level.gemPos,
+                                       gemSprite, 0.95f);
+                gemSpriteBaseY = 1.35f;
+                gemSpriteT.position = W(level.gemPos, gemSpriteBaseY);
+            }
+            var gl2 = new GameObject("GemLight");
+            gl2.transform.SetParent(t, false);
+            gl2.transform.position = W(level.gemPos, 1.6f);
+            var light2 = gl2.AddComponent<Light>();
+            light2.type = LightType.Point;
+            light2.color = new Color(0.2f, 0.95f, 0.85f);
+            light2.intensity = 1.1f; light2.range = 4.5f;
+            light2.shadows = LightShadows.None;
+            return;
+        }
         var stone = Mat(new Color(0.45f, 0.46f, 0.58f));
         var dark = Mat(new Color(0.22f, 0.24f, 0.38f));
         var goldM = Mat(new Color(0.85f, 0.65f, 0.25f), 0.35f);
@@ -572,6 +697,20 @@ public class Game3D : MonoBehaviour
 
     void BuildThief()
     {
+        thiefIdleSprite = LoadSprite3D("gen_thief");
+        thiefWalkSprite = LoadSprite3D("gen_thief_walk");
+        if (thiefIdleSprite != null)
+        {
+            thiefRoot = new GameObject("Thief3D").transform;
+            thiefRoot.SetParent(root.transform, false);
+            var bb = Billboard("ThiefSprite", thiefRoot, Vector2.zero,
+                               thiefIdleSprite, 1.45f);
+            thiefSpriteR = bb.GetComponent<SpriteRenderer>();
+            thiefBody = bb;
+            Cyl("ContactShadow", thiefRoot, new Vector3(0f, 0.045f, 0f),
+                0.85f, 0.02f, Mat(new Color(0.05f, 0.04f, 0.12f)));
+            return;
+        }
         var purple = Mat(new Color(0.34f, 0.16f, 0.62f));
         var purpleDark = Mat(new Color(0.24f, 0.11f, 0.45f));
         var black = Mat(new Color(0.05f, 0.04f, 0.09f));
@@ -772,12 +911,21 @@ public class Game3D : MonoBehaviour
         float sy0 = safe.yMin / Mathf.Max(1, Screen.height);
         float sy1 = safe.yMax / Mathf.Max(1, Screen.height);
 
+        // Generated gold UI frame behind the top bar text.
+        var uiFrame = LoadSprite3D("gen_uiframe", 0.5f);
+        if (uiFrame != null)
+        {
+            var frameImg = MakeImage(c, "HudFrameArt", uiFrame, Color.white,
+                      new Vector2(sx0, sy1), new Vector2(sx1, sy1),
+                      new Vector2(6f, -170f), new Vector2(-6f, -6f));
+            frameImg.preserveAspect = false;
+        }
         // Gold-framed top bar, inside the safe area.
         MakeImage(c, "HudFrame", quadSprite, Gold,
                   new Vector2(sx0, sy1), new Vector2(sx1, sy1),
                   new Vector2(10f, -166f), new Vector2(-10f, -10f));
         var hudInner = MakeImage(c, "HudInner", quadSprite,
-                  new Color(0.10f, 0.08f, 0.26f, 0.97f),
+                  new Color(0.10f, 0.08f, 0.26f, 0.55f),
                   new Vector2(sx0, sy1), new Vector2(sx1, sy1),
                   new Vector2(20f, -156f), new Vector2(-20f, -20f));
         hudText = MakeText(hudInner.transform, "LEVEL 1 3D   STEAL THE GEM!", 42,
@@ -847,6 +995,10 @@ public class Game3D : MonoBehaviour
         moonIcon.anchorMin = moonIcon.anchorMax = new Vector2(0.5f, 0f);
         moonIcon.pivot = new Vector2(0.5f, 0.5f);
         moonIcon.sizeDelta = new Vector2(180f, 180f);
+        var moonSprite = LoadSprite3D("gen_moon", 0.5f);
+        if (moonSprite != null)
+            MakeImage(iconGo.transform, "MoonArt", moonSprite, Color.white,
+                      Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
         MakeImage(iconGo.transform, "MoonGlow", circleSprite,
                   new Color(1f, 0.85f, 0.40f, 0.28f),
                   Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
@@ -875,6 +1027,14 @@ public class Game3D : MonoBehaviour
         overlayBody = MakeText(overlay.transform, "", 44, Color.white,
                        new Vector2(0f, 0.56f), new Vector2(1f, 0.66f),
                        Vector2.zero, Vector2.zero);
+        var guardArt = LoadSprite3D("gen_guard_alert", 0.02f);
+        if (guardArt != null)
+        {
+            var ga = MakeImage(overlay.transform, "GuardAlertArt", guardArt,
+                      Color.white, new Vector2(0.62f, 0.56f),
+                      new Vector2(0.98f, 0.82f), Vector2.zero, Vector2.zero);
+            ga.preserveAspect = true;
+        }
         MakeButton(overlay.transform, "RESUME", 0.44f, 0.53f,
                    () => SetPaused(false));
         MakeButton(overlay.transform, "RETRY", 0.33f, 0.42f,
@@ -1080,6 +1240,7 @@ public class Game3D : MonoBehaviour
             if (dist > 0.05f)
             {
                 float step = Mathf.Min(dist, level.moveSpeed * dt);
+                if (Mathf.Abs(to.x) > 0.08f) thiefFlip = to.x > 0f ? 1f : -1f;
                 thiefPos += to.normalized * step;
                 moving = true;
                 float moveYaw = Mathf.Atan2(to.x, to.y) * Mathf.Rad2Deg;
@@ -1116,6 +1277,23 @@ public class Game3D : MonoBehaviour
     {
         if (thiefRoot == null) return;
         thiefRoot.position = W(thiefPos);
+        if (thiefSpriteR != null)
+        {
+            bool moving = moveDt > 0f;
+            if (moving) walkPhase += moveDt * 11f;
+            thiefSpriteR.sprite = moving && thiefWalkSprite != null
+                ? thiefWalkSprite : thiefIdleSprite;
+            float bobY = moving ? Mathf.Abs(Mathf.Sin(walkPhase)) * 0.09f
+                                : Mathf.Sin(Time.time * 2.2f) * 0.02f;
+            thiefBody.localPosition = new Vector3(0f, bobY, 0f);
+            var sc = thiefBody.localScale;
+            sc.x = Mathf.Abs(sc.x) * thiefFlip;
+            thiefBody.localScale = sc;
+            FaceCamera(thiefBody);
+            if (warningRing != null)
+                warningRing.transform.position = W(thiefPos, 0.05f);
+            return;
+        }
         thiefRoot.rotation = Quaternion.Euler(0f, facingYaw, 0f);
         if (moveDt > 0f) walkPhase += moveDt * 11f;
         float swing = moveDt > 0f ? Mathf.Sin(walkPhase) * 38f : 0f;
@@ -1196,6 +1374,13 @@ public class Game3D : MonoBehaviour
             var p = gemObj.localPosition;
             p.y = 1.62f + Mathf.Sin(Time.time * 2.4f) * 0.07f;
             gemObj.localPosition = p;
+        }
+        if (gemSpriteT != null)
+        {
+            var gp = gemSpriteT.position;
+            gp.y = gemSpriteBaseY + Mathf.Sin(Time.time * 2.4f) * 0.07f;
+            gemSpriteT.position = gp;
+            FaceCamera(gemSpriteT);
         }
         for (int i = 0; i < lanternLights.Count; i++)
             lanternLights[i].intensity =
