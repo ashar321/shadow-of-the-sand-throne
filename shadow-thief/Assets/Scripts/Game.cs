@@ -42,6 +42,11 @@ public class Game : MonoBehaviour
     readonly List<Mesh> shadowMeshes = new List<Mesh>();
     Transform gemTransform;
     Sprite statueSprite, lanternSprite;
+    // User-uploaded assets (white bg keyed out, trimmed, pivot at base).
+    Sprite userGem, userGuard, userWall, userGate, userTree,
+           userPedestal, userLantern, userStatue, userFloor;
+    float gemBaseScale = 1.95f;
+    bool UseUserArt { get { return currentLevel == 1; } }
 
     // Isometric 2.5D projection (rendering only; gameplay stays in world
     // coords): floor tapers toward top/bottom like a diamond courtyard,
@@ -302,7 +307,8 @@ public class Game : MonoBehaviour
         var part2 = Resources.Load<TextAsset>("Sprites/" + name + "2");
         if (part2 != null) b64 += part2.text;
         if (!tex.LoadImage(System.Convert.FromBase64String(b64))) return null;
-        tex.wrapMode = name == "floor" ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
+        tex.wrapMode = name == "user_floor" ? TextureWrapMode.Mirror
+            : name == "floor" ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
         tex.filterMode = FilterMode.Bilinear;
         return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
                              new Vector2(0.5f, pivotY), tex.height);
@@ -332,6 +338,15 @@ public class Game : MonoBehaviour
         menuBgSprite = LoadArt("menu_bg", 0.5f);
         statueSprite = LoadArt("statue", 0.03f);
         lanternSprite = LoadArt("lantern", 0.03f);
+        userGem = LoadArt("user_gem", 0.02f);
+        userGuard = LoadArt("user_guard", 0.02f);
+        userWall = LoadArt("user_wall", 0.02f);
+        userGate = LoadArt("user_gate", 0.02f);
+        userTree = LoadArt("user_tree", 0.02f);
+        userPedestal = LoadArt("user_pedestal", 0.02f);
+        userLantern = LoadArt("user_lantern", 0.02f);
+        userStatue = LoadArt("user_statue", 0.02f);
+        userFloor = LoadArt("user_floor", 0.5f);
 
         buildingCourtyard = true;
         BuildCourtyard();
@@ -367,14 +382,63 @@ public class Game : MonoBehaviour
         warningRing.enabled = false;
     }
 
+    // Mirrored-tiling floor quad (user floor.png): UVs repeat past 1 and
+    // the texture wrap mode is Mirror, so tiles flip at every seam.
+    void FloorMesh()
+    {
+        var corners = new[] { new Vector2(-3.02f,-5.82f), new Vector2(3.02f,-5.82f),
+                              new Vector2(3.02f,5.82f), new Vector2(-3.02f,5.82f) };
+        var pts = IsoPoly(corners);
+        var uvs = new[] { new Vector2(0f,0f), new Vector2(3f,0f),
+                          new Vector2(3f,6f), new Vector2(0f,6f) };
+        float area = 0f;
+        for (int i = 0; i < 4; i++)
+        { var a = pts[i]; var b = pts[(i+1)%4]; area += a.x*b.y - b.x*a.y; }
+        if (area < 0f) { System.Array.Reverse(pts); System.Array.Reverse(uvs); }
+        var go = new GameObject("UserFloor");
+        var mf = go.AddComponent<MeshFilter>();
+        var mr = go.AddComponent<MeshRenderer>();
+        var mat = new Material(Shader.Find("Sprites/Default"));
+        mat.mainTexture = userFloor.texture;
+        mr.material = mat;
+        mr.sortingOrder = -11;
+        var verts = new Vector3[4];
+        for (int i = 0; i < 4; i++) verts[i] = new Vector3(pts[i].x, pts[i].y, 0f);
+        var mesh = new Mesh();
+        mesh.vertices = verts;
+        mesh.uv = uvs;
+        mesh.triangles = new[] { 0,1,2, 0,2,3 };
+        mesh.RecalculateBounds();
+        mf.mesh = mesh;
+        courtyardObjects.Add(go);
+    }
+
+    // Standing prop: pivot at base, Y-sorted so the thief passes behind
+    // anything whose base is above him on screen.
+    void Prop(Sprite sprite, Vector2 worldPos, float height, bool flip = false)
+    {
+        if (sprite == null) return;
+        var go = Shape("Prop", sprite, Color.white, Iso(worldPos),
+                       Vector2.one * height, DepthOrder(worldPos.y));
+        if (flip) go.GetComponent<SpriteRenderer>().flipX = true;
+        courtyardObjects.Add(go);
+    }
+
     // Isometric museum courtyard: large diamond tiles, centre carpet,
     // back/side walls with arches, statues and lanterns at the edges.
+    // Level 1 uses the user-uploaded assets as separate props instead.
     void BuildCourtyard()
     {
         // Dark surround + gold-edged courtyard slab.
         var slab = new[] { new Vector2(-3.05f,-5.85f), new Vector2(3.05f,-5.85f),
                            new Vector2(3.05f,5.85f), new Vector2(-3.05f,5.85f) };
         PolyMesh(IsoPoly(slab), new Color(0.55f,0.40f,0.14f), -12, "CourtyardSlab");
+        if (UseUserArt && userFloor != null)
+        {
+            FloorMesh();
+            BuildUserProps();
+            return;
+        }
         // Large diamond tiles (1.4 world units each), alternating indigo.
         for (int gx = 0; gx < 4; gx++)
         for (int gy = 0; gy < 8; gy++)
@@ -455,6 +519,38 @@ public class Game : MonoBehaviour
             }
     }
 
+    // Level 1 dressing from user assets: gate + wall corners at the back,
+    // statues flanking the gem, lanterns and potted trees along the edges.
+    // Props sit at the playfield edges; they have no collision (only the
+    // pedestal pillars collide / cast shadows, matching their bases).
+    void BuildUserProps()
+    {
+        Prop(userGate, new Vector2(0f, 5.45f), 2.3f);
+        Prop(userWall, new Vector2(-2.45f, 5.15f), 2.05f);
+        Prop(userWall, new Vector2(2.45f, 5.15f), 2.05f, flip: true);
+        Prop(userStatue, new Vector2(-2.30f, 4.35f), 1.95f);
+        Prop(userStatue, new Vector2(2.30f, 4.35f), 1.95f, flip: true);
+        foreach (float ly in new[] { 2.2f, -0.6f, -3.4f })
+        {
+            Prop(userLantern, new Vector2(-2.62f, ly), 1.15f);
+            Prop(userLantern, new Vector2(2.62f, ly), 1.15f, flip: true);
+            var glowL = Shape("LanternGlow", circleSprite,
+                new Color(1f,0.78f,0.32f,0.20f),
+                Iso(new Vector2(-2.62f, ly)) + new Vector2(0f,0.75f),
+                Vector2.one*1.0f, -4);
+            courtyardObjects.Add(glowL);
+            var glowR = Shape("LanternGlow", circleSprite,
+                new Color(1f,0.78f,0.32f,0.20f),
+                Iso(new Vector2(2.62f, ly)) + new Vector2(0f,0.75f),
+                Vector2.one*1.0f, -4);
+            courtyardObjects.Add(glowR);
+        }
+        Prop(userTree, new Vector2(-2.45f, -4.75f), 1.75f);
+        Prop(userTree, new Vector2(2.45f, -4.75f), 1.75f, flip: true);
+        Prop(userTree, new Vector2(-2.55f, 0.9f), 1.45f);
+        Prop(userTree, new Vector2(2.55f, 0.9f), 1.45f, flip: true);
+    }
+
     // Per-level objects (platforms, gem, shadows, pillars, guards) are
     // rebuilt whenever the level changes; floor/thief/UI stay static.
     void BuildLevelObjects()
@@ -474,19 +570,40 @@ public class Game : MonoBehaviour
                   new Color(0.20f, 0.95f, 0.85f, 0.35f), Iso(sp),
                   new Vector2(level.safeRadius * 2.1f, level.safeRadius * 0.85f), -3));
         }
-        // Big glowing gem on pedestal, centre-top of the courtyard.
+        // Gem goal. Level 1: user pedestal sprite with the user gem as a
+        // SEPARATE object floating on top of it. Other levels keep the
+        // combined gem-on-pedestal art.
+        bool userGoal = UseUserArt && userPedestal != null && userGem != null;
         var gemGlow = Shape("GemGlow", circleSprite,
                             new Color(0.15f, 0.95f, 0.85f, 0.28f),
-                            Iso(level.gemPos) + new Vector2(0f, 0.85f),
+                            Iso(level.gemPos) + new Vector2(0f, userGoal ? 1.55f : 0.85f),
                             Vector2.one * 2.3f, -2);
         levelObjects.Add(gemGlow);
-        var gem = Shape("GemPedestal", gemSprite ?? quadSprite,
-                        gemSprite != null ? Color.white : GemColor, Iso(level.gemPos),
-                        Vector2.one * (gemSprite != null ? 1.95f : 0.62f),
-                        DepthOrder(level.gemPos.y));
-        if (gemSprite == null) gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
-        gemTransform = gem.transform;
-        levelObjects.Add(gem);
+        if (userGoal)
+        {
+            var ped = Shape("GemPedestal", userPedestal, Color.white,
+                            Iso(level.gemPos), Vector2.one * 1.25f,
+                            DepthOrder(level.gemPos.y));
+            levelObjects.Add(ped);
+            gemBaseScale = 0.80f;
+            var gemOnly = Shape("Gem", userGem, Color.white,
+                                Iso(level.gemPos) + new Vector2(0f, 1.18f),
+                                Vector2.one * gemBaseScale,
+                                DepthOrder(level.gemPos.y) + 1);
+            gemTransform = gemOnly.transform;
+            levelObjects.Add(gemOnly);
+        }
+        else
+        {
+            gemBaseScale = gemSprite != null ? 1.95f : 0.62f;
+            var gem = Shape("GemPedestal", gemSprite ?? quadSprite,
+                            gemSprite != null ? Color.white : GemColor, Iso(level.gemPos),
+                            Vector2.one * gemBaseScale,
+                            DepthOrder(level.gemPos.y));
+            if (gemSprite == null) gem.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
+            gemTransform = gem.transform;
+            levelObjects.Add(gem);
+        }
 
         // Shadows: iso-projected polygon meshes of the exact collision
         // polygon (purple edge glow under dark core).
@@ -500,15 +617,28 @@ public class Game : MonoBehaviour
         }
         for (int i = 0; i < level.pillars.Length; i++)
         {
-            // Ornate column sprite; base sits on the collision circle,
-            // capital rises above it (visual only, collision unchanged).
-            // Shorter, wider column (was tall/thin): height 1.55, width ~0.78.
-            levelObjects.Add(Shape("Pillar" + i, pillarSprite ?? circleSprite,
-                  pillarSprite != null ? Color.white : PillarColor,
-                  Iso(level.pillars[i]) + new Vector2(0f, -0.12f),
-                  pillarSprite != null ? new Vector2(2.05f, 1.55f)
-                                       : Vector2.one * level.pillarRadius * 2f,
-                  DepthOrder(level.pillars[i].y)));
+            // Level 1: user pedestal as the pillar. Its picture aspect is
+            // 395/512 = 0.77, so height = collision diameter / 0.77 makes
+            // the visible BASE exactly as wide as the collision circle
+            // (and the shadow quad) - shadow/collision match the base,
+            // not the whole picture. Pivot is at the base, Y-sorted.
+            if (UseUserArt && userPedestal != null)
+            {
+                float h = level.pillarRadius * 2f / 0.771f;
+                levelObjects.Add(Shape("Pillar" + i, userPedestal, Color.white,
+                      Iso(level.pillars[i]), Vector2.one * h,
+                      DepthOrder(level.pillars[i].y)));
+            }
+            else
+            {
+                // Ornate column sprite; base sits on the collision circle.
+                levelObjects.Add(Shape("Pillar" + i, pillarSprite ?? circleSprite,
+                      pillarSprite != null ? Color.white : PillarColor,
+                      Iso(level.pillars[i]) + new Vector2(0f, -0.12f),
+                      pillarSprite != null ? new Vector2(2.05f, 1.55f)
+                                           : Vector2.one * level.pillarRadius * 2f,
+                      DepthOrder(level.pillars[i].y)));
+            }
         }
 
         // Guards (0, 1 or 2): red placeholder + torch cone fan sprite.
@@ -519,10 +649,15 @@ public class Game : MonoBehaviour
             var gs = new GuardState { patrol = patrol };
             gs.coneMesh = PolyMesh(new Vector2[3],
                 new Color(1f, 0.82f, 0.30f, 0.40f), -3, "TorchCone");
-            var body = Shape("Guard", guardSprite ?? circleSprite,
-                      guardSprite != null ? Color.white : new Color(0.85f, 0.20f, 0.20f),
+            // User guard asset from level 3 onward (first guard level).
+            var gSprite = (currentLevel >= 3 && userGuard != null)
+                          ? userGuard : guardSprite;
+            float gHeight = gSprite == userGuard ? 1.55f
+                          : gSprite != null ? 1.7f : level.guardRadius * 2f;
+            var body = Shape("Guard", gSprite ?? circleSprite,
+                      gSprite != null ? Color.white : new Color(0.85f, 0.20f, 0.20f),
                       patrol.waypoints[0],
-                      Vector2.one * (guardSprite != null ? 1.7f : level.guardRadius * 2f), 20);
+                      Vector2.one * gHeight, 20);
             gs.body = body.transform;
             levelObjects.Add(body);
             var gShadow = Shape("GuardShadow", circleSprite,
@@ -977,6 +1112,12 @@ public class Game : MonoBehaviour
     {
         currentLevel = Mathf.Clamp(lvl, 1, TotalLevels);
         level = levels[currentLevel - 1];
+        // Courtyard dressing differs on level 1 (user assets): rebuild it.
+        foreach (var go in courtyardObjects) Destroy(go);
+        courtyardObjects.Clear();
+        buildingCourtyard = true;
+        BuildCourtyard();
+        buildingCourtyard = false;
         BuildLevelObjects();
         if (hintText != null) hintText.text = "Tap to move";
         ResetLevel();
@@ -1173,7 +1314,7 @@ public class Game : MonoBehaviour
         }
         if (gemTransform != null && screen == GameScreen.Playing)
         {
-            float pulse = 1.95f * (1f + 0.045f * Mathf.Sin(Time.time * 3.2f));
+            float pulse = gemBaseScale * (1f + 0.045f * Mathf.Sin(Time.time * 3.2f));
             gemTransform.localScale = Vector3.one * pulse;
         }
         UpdateHud();
