@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -30,6 +31,56 @@ public static class ShadowMath
             tip - perp * pillarRadius,
             tip + perp * pillarRadius
         };
+    }
+
+    /// <summary>Clip a polygon to an axis-aligned rectangle (the courtyard
+    /// inner wall faces) with Sutherland-Hodgman. The clipped polygon is
+    /// BOTH drawn and used for the safe test, so shadows never spill over
+    /// walls visually or count as safe outside them, at any moon angle.</summary>
+    public static Vector2[] ClipToRect(Vector2[] poly, Vector2 min, Vector2 max)
+    {
+        var output = new List<Vector2>(poly);
+        // Clip against x >= min.x, x <= max.x, y >= min.y, y <= max.y.
+        for (int edge = 0; edge < 4 && output.Count > 0; edge++)
+        {
+            var input = output;
+            output = new List<Vector2>();
+            for (int i = 0; i < input.Count; i++)
+            {
+                Vector2 cur = input[i];
+                Vector2 prev = input[(i + input.Count - 1) % input.Count];
+                bool curIn = Inside(cur, edge, min, max);
+                bool prevIn = Inside(prev, edge, min, max);
+                if (curIn)
+                {
+                    if (!prevIn) output.Add(Intersect(prev, cur, edge, min, max));
+                    output.Add(cur);
+                }
+                else if (prevIn)
+                {
+                    output.Add(Intersect(prev, cur, edge, min, max));
+                }
+            }
+        }
+        return output.ToArray();
+    }
+
+    static bool Inside(Vector2 p, int edge, Vector2 min, Vector2 max)
+    {
+        if (edge == 0) return p.x >= min.x;
+        if (edge == 1) return p.x <= max.x;
+        if (edge == 2) return p.y >= min.y;
+        return p.y <= max.y;
+    }
+
+    static Vector2 Intersect(Vector2 a, Vector2 b, int edge, Vector2 min, Vector2 max)
+    {
+        float t;
+        if (edge == 0) t = (min.x - a.x) / (b.x - a.x);
+        else if (edge == 1) t = (max.x - a.x) / (b.x - a.x);
+        else if (edge == 2) t = (min.y - a.y) / (b.y - a.y);
+        else t = (max.y - a.y) / (b.y - a.y);
+        return a + (b - a) * Mathf.Clamp01(t);
     }
 
     /// <summary>Even-odd point-in-polygon test (works for the convex shadow quad).</summary>

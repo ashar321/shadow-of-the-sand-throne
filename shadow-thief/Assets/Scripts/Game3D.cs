@@ -193,7 +193,7 @@ public class Game3D : MonoBehaviour
         go.transform.SetParent(root.transform, false);
         cam = go.AddComponent<Camera>();
         cam.clearFlags = CameraClearFlags.SolidColor;
-        cam.backgroundColor = new Color(0.04f, 0.04f, 0.11f);
+        cam.backgroundColor = new Color(0.07f, 0.09f, 0.22f);
         cam.orthographic = true;
         cam.nearClipPlane = 0.1f;
         cam.farClipPlane = 90f;
@@ -208,17 +208,17 @@ public class Game3D : MonoBehaviour
 
         RenderSettings.fog = true;
         RenderSettings.fogMode = FogMode.ExponentialSquared;
-        RenderSettings.fogColor = new Color(0.06f, 0.06f, 0.16f);
-        RenderSettings.fogDensity = 0.008f;
+        RenderSettings.fogColor = new Color(0.10f, 0.13f, 0.28f);
+        RenderSettings.fogDensity = 0.0035f;
         RenderSettings.ambientMode = AmbientMode.Flat;
-        RenderSettings.ambientLight = new Color(0.34f, 0.36f, 0.50f);
+        RenderSettings.ambientLight = new Color(0.58f, 0.64f, 0.92f);
 
         var moonGo = new GameObject("Moonlight");
         moonGo.transform.SetParent(root.transform, false);
         moonLight = moonGo.AddComponent<Light>();
         moonLight.type = LightType.Directional;
         moonLight.color = new Color(0.78f, 0.84f, 1f);
-        moonLight.intensity = 0.9f;
+        moonLight.intensity = 1.45f;
         moonLight.shadows = LightShadows.None;
         UpdateMoonLight();
     }
@@ -271,9 +271,9 @@ public class Game3D : MonoBehaviour
         // Large stone slabs (real 3D tiles with grout gaps, alternating tone).
         Material[] slabMats = new Material[]
         {
-            Mat(new Color(0.38f, 0.40f, 0.54f)),
-            Mat(new Color(0.33f, 0.35f, 0.49f)),
-            Mat(new Color(0.42f, 0.42f, 0.56f))
+            Mat(new Color(0.52f, 0.55f, 0.72f)),
+            Mat(new Color(0.46f, 0.49f, 0.67f)),
+            Mat(new Color(0.57f, 0.58f, 0.75f))
         };
         for (int ix = 0; ix < 6; ix++)
         for (int iz = 0; iz < 12; iz++)
@@ -307,15 +307,19 @@ public class Game3D : MonoBehaviour
             new Vector3(8.4f, 3.6f, 0.7f), Mat(new Color(0.36f, 0.37f, 0.50f)));
         Box("FacadeTrim", facade.transform, new Vector3(0f, 3.28f, -0.38f),
             new Vector3(8.5f, 0.18f, 0.12f), goldTrim);
-        var roofL = Box("RoofL", facade.transform, new Vector3(-2.05f, 3.95f, 0f),
-                        new Vector3(4.6f, 0.22f, 1.6f), Mat(new Color(0.36f, 0.19f, 0.21f)));
-        roofL.transform.rotation = Quaternion.Euler(0f, 0f, 16f);
-        var roofR = Box("RoofR", facade.transform, new Vector3(2.05f, 3.95f, 0f),
-                        new Vector3(4.6f, 0.22f, 1.6f), Mat(new Color(0.36f, 0.19f, 0.21f)));
-        roofR.transform.rotation = Quaternion.Euler(0f, 0f, -16f);
-        Cone("Pediment", facade.transform, new Vector3(0f, 3.35f, -0.42f),
-             1.55f, 0.75f, stoneDark, 4).transform.localScale =
-             new Vector3(1.35f, 1f, 0.28f);
+        // One unified building: entablature across the full width, a
+        // single centred triangular pediment and one continuous roof
+        // slab behind it (no split / floating roof pieces).
+        Box("Entablature", facade.transform, new Vector3(0f, 3.62f, -0.1f),
+            new Vector3(8.7f, 0.34f, 1.05f), stone);
+        Box("RoofSlab", facade.transform, new Vector3(0f, 3.92f, 0.28f),
+            new Vector3(8.7f, 0.24f, 1.7f), Mat(new Color(0.42f, 0.24f, 0.30f)));
+        var ped = Cone("Pediment", facade.transform, new Vector3(0f, 3.79f, -0.55f),
+             1.35f, 0.85f, stone, 4);
+        ped.transform.rotation = Quaternion.Euler(0f, 45f, 0f);
+        ped.transform.localScale = new Vector3(2.15f, 1f, 0.30f);
+        Sph("PedimentMedallion", facade.transform, new Vector3(0f, 3.98f, -0.78f),
+            new Vector3(0.42f, 0.42f, 0.12f), goldTrim);
         var winMat = Mat(new Color(1f, 0.78f, 0.40f), 1.5f);
         foreach (float wx in new float[] { -3.2f, -1.7f, 1.7f, 3.2f })
         {
@@ -363,8 +367,8 @@ public class Game3D : MonoBehaviour
         float[] lz = { -4.4f, -1.5f, 1.4f, 4.3f };
         for (int i = 0; i < lz.Length; i++)
         {
-            BuildWallLantern(t, -1f, lz[i], i % 2 == 0);
-            BuildWallLantern(t, 1f, lz[i], i % 2 == 1);
+            BuildWallLantern(t, -1f, lz[i], true);
+            BuildWallLantern(t, 1f, lz[i], true);
         }
     }
 
@@ -463,24 +467,43 @@ public class Game3D : MonoBehaviour
             new Vector3(0.58f, 0.6f, 0.58f), stone);
         Box("StatuePlinth", g.transform, new Vector3(0f, 0.83f, 0f),
             new Vector3(0.7f, 0.12f, 0.7f), stoneDark);
-        // Robed figure: stacked robe cones, torso, sash, arms, head + bun.
-        Cone("RobeLow", g.transform, new Vector3(0f, 0.88f, 0f), 0.34f, 0.62f, stone, 12);
-        Cone("RobeHigh", g.transform, new Vector3(0f, 1.38f, 0f), 0.26f, 0.55f, stone, 12);
-        Caps("Torso", g.transform, new Vector3(0f, 1.92f, 0f), 0.42f, 0.62f, stone);
-        var sash = Box("Sash", g.transform, new Vector3(0f, 1.95f, 0.2f),
-                       new Vector3(0.44f, 0.14f, 0.08f), stoneDark);
-        sash.transform.rotation = Quaternion.Euler(0f, 0f, 32f);
-        Tube("ArmL", g.transform, new Vector3(-0.24f, 2.12f, 0.05f),
-             new Vector3(-0.1f, 1.78f, 0.28f), 0.075f, stone);
-        Tube("ArmR", g.transform, new Vector3(0.24f, 2.12f, 0.05f),
-             new Vector3(0.1f, 1.78f, 0.28f), 0.075f, stone);
-        Cyl("Scroll", g.transform, new Vector3(0f, 1.8f, 0.3f),
-            0.11f, 0.34f, stoneDark, new Vector3(0f, 0f, 90f));
-        Sph("Head", g.transform, new Vector3(0f, 2.42f, 0f),
-            new Vector3(0.32f, 0.38f, 0.34f), stone);
-        Sph("HairBun", g.transform, new Vector3(0f, 2.6f, -0.1f),
-            Vector3.one * 0.2f, stoneDark);
-        Cyl("Neck", g.transform, new Vector3(0f, 2.24f, 0f), 0.16f, 0.16f, stone);
+        // Classical robed figure: ONE long tapered robe (lathe-like cone,
+        // wide hem to narrow waist), chest, shoulders, drape folds, sash,
+        // arms holding a scroll, small head with hair - no stacked balls.
+        Cone("Robe", g.transform, new Vector3(0f, 0.88f, 0f), 0.37f, 1.28f, stone, 16);
+        Cyl("Waist", g.transform, new Vector3(0f, 2.02f, 0f), 0.34f, 0.18f, stoneDark);
+        Sph("Chest", g.transform, new Vector3(0f, 2.22f, 0f),
+            new Vector3(0.46f, 0.52f, 0.34f), stone);
+        Sph("Shoulders", g.transform, new Vector3(0f, 2.42f, 0f),
+            new Vector3(0.58f, 0.26f, 0.32f), stone);
+        // Vertical drape folds on the robe front.
+        for (int i = -2; i <= 2; i++)
+        {
+            var fold = Box("DrapeFold", g.transform,
+                new Vector3(i * 0.13f, 1.42f, 0.24f - Mathf.Abs(i) * 0.045f),
+                new Vector3(0.045f, 1.05f, 0.05f), stoneDark);
+            fold.transform.rotation = Quaternion.Euler(6f, 0f, i * 5f);
+        }
+        var sash = Box("Sash", g.transform, new Vector3(0f, 2.26f, 0.19f),
+                       new Vector3(0.5f, 0.13f, 0.07f), stoneDark);
+        sash.transform.rotation = Quaternion.Euler(0f, 0f, 30f);
+        Tube("ArmL", g.transform, new Vector3(-0.27f, 2.42f, 0.04f),
+             new Vector3(-0.12f, 2.02f, 0.30f), 0.07f, stone);
+        Tube("ArmR", g.transform, new Vector3(0.27f, 2.42f, 0.04f),
+             new Vector3(0.12f, 2.02f, 0.30f), 0.07f, stone);
+        Sph("HandL", g.transform, new Vector3(-0.12f, 2.02f, 0.31f), Vector3.one * 0.11f, stone);
+        Sph("HandR", g.transform, new Vector3(0.12f, 2.02f, 0.31f), Vector3.one * 0.11f, stone);
+        Cyl("Scroll", g.transform, new Vector3(0f, 2.04f, 0.32f),
+            0.10f, 0.36f, stoneDark, new Vector3(0f, 0f, 90f));
+        Cyl("Neck", g.transform, new Vector3(0f, 2.56f, 0f), 0.14f, 0.16f, stone);
+        Sph("Head", g.transform, new Vector3(0f, 2.78f, 0.02f),
+            new Vector3(0.27f, 0.34f, 0.29f), stone);
+        Sph("Hair", g.transform, new Vector3(0f, 2.90f, -0.05f),
+            new Vector3(0.30f, 0.24f, 0.30f), stoneDark);
+        Sph("HairBun", g.transform, new Vector3(0f, 2.98f, -0.14f),
+            Vector3.one * 0.15f, stoneDark);
+        Box("Feet", g.transform, new Vector3(0f, 0.92f, 0.30f),
+            new Vector3(0.34f, 0.08f, 0.22f), stoneDark);
     }
 
     // Lantern mounted on a side wall: wall plate + bracket arm into the
@@ -488,7 +511,7 @@ public class Game3D : MonoBehaviour
     void BuildWallLantern(Transform parent, float side, float z, bool realLight)
     {
         var iron = Mat(new Color(0.15f, 0.14f, 0.19f));
-        var glass = Mat(new Color(1f, 0.76f, 0.38f), 1.9f);
+        var glass = Mat(new Color(1f, 0.72f, 0.30f), 3.4f);
         var g = new GameObject("WallLantern");
         g.transform.SetParent(parent, false);
         float wallX = side * 3.41f;                 // inner wall face
@@ -518,8 +541,8 @@ public class Game3D : MonoBehaviour
             var l = lgo.AddComponent<Light>();
             l.type = LightType.Point;
             l.color = new Color(1f, 0.72f, 0.38f);
-            l.intensity = 0.8f;
-            l.range = 4.0f;
+            l.intensity = 1.7f;
+            l.range = 5.5f;
             l.shadows = LightShadows.None;
             lanternLights.Add(l);
         }
@@ -598,7 +621,7 @@ public class Game3D : MonoBehaviour
     void BuildPillarsAndShadows()
     {
         foreach (var p in level.pillars)
-            BuildPillarVisual(root.transform, p, 1.85f);
+            BuildPillarVisual(root.transform, p, 1.22f);
 
         // One soft-edged shadow mesh per pillar (vertex-colour gradient:
         // translucent purple at the exact safe boundary, near-black core
@@ -663,33 +686,44 @@ public class Game3D : MonoBehaviour
         mr.receiveShadows = false;
     }
 
-    // Soft-edged shadow quad: outer ring = exact safe polygon (translucent
-    // purple), inner quad inset toward centroid (near-black, opaque).
+    // Courtyard inner wall faces: side walls at x=+-3.62 (0.42 thick),
+    // front/back walls at z=+-6.62 (0.42 thick). Shadows are clipped to
+    // this rectangle so they never spill over the walls.
+    static readonly Vector2 CourtMin = new Vector2(-3.41f, -6.41f);
+    static readonly Vector2 CourtMax = new Vector2(3.41f, 6.41f);
+
+    // Soft-edged shadow polygon (N-gon after wall clipping): outer ring =
+    // exact safe polygon (translucent purple), inner polygon inset toward
+    // centroid (near-black, opaque).
     static void SetSoftQuad(Mesh mesh, Vector2[] poly)
     {
+        mesh.Clear();
+        if (poly == null || poly.Length < 3) return;
+        int count = poly.Length;
         Vector2 c = Vector2.zero;
         foreach (var p in poly) c += p;
-        c /= poly.Length;
-        var verts = new Vector3[8];
-        var cols = new Color[8];
-        for (int i = 0; i < 4; i++)
+        c /= count;
+        var verts = new Vector3[count * 2];
+        var cols = new Color[count * 2];
+        for (int i = 0; i < count; i++)
         {
             verts[i] = new Vector3(poly[i].x, 0f, poly[i].y);
-            cols[i] = new Color(0.45f, 0.16f, 0.85f, 0.55f);
-            Vector2 inset = poly[i] + (c - poly[i]).normalized * 0.16f;
-            verts[4 + i] = new Vector3(inset.x, 0f, inset.y);
-            cols[4 + i] = new Color(0.01f, 0.0f, 0.05f, 0.97f);
+            cols[i] = new Color(0.62f, 0.20f, 1f, 0.90f);
+            Vector2 inset = poly[i] + (c - poly[i]).normalized * 0.09f;
+            verts[count + i] = new Vector3(inset.x, 0f, inset.y);
+            cols[count + i] = new Color(0.0f, 0.0f, 0.02f, 1f);
         }
         var tris = new List<int>();
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < count; i++)
         {
-            int n = (i + 1) % 4;
-            tris.Add(i); tris.Add(n); tris.Add(4 + n);
-            tris.Add(i); tris.Add(4 + n); tris.Add(4 + i);
+            int n = (i + 1) % count;
+            tris.Add(i); tris.Add(n); tris.Add(count + n);
+            tris.Add(i); tris.Add(count + n); tris.Add(count + i);
         }
-        tris.Add(4); tris.Add(5); tris.Add(6);
-        tris.Add(4); tris.Add(6); tris.Add(7);
-        mesh.Clear();
+        for (int i = 1; i < count - 1; i++)
+        {
+            tris.Add(count); tris.Add(count + i); tris.Add(count + i + 1);
+        }
         mesh.vertices = verts;
         mesh.triangles = tris.ToArray();
         mesh.colors = cols;
@@ -705,10 +739,18 @@ public class Game3D : MonoBehaviour
             // Shadow starts at the back edge of the pillar base footprint
             // and extends shadowLength past the pillar centre, so it
             // visibly starts at the base and joins neighbouring shadows.
-            shadowPolys[i] = ShadowMath.PillarShadowPolygon(
-                level.pillars[i] - dir * level.pillarRadius,
-                level.pillarRadius, moonAngle,
-                level.shadowLength + level.pillarRadius);
+            // Shadow width = capital width (pillarRadius + 0.20): wider
+            // than the base so the thief can pass a pillar inside its
+            // shadow. Visible polygon == safe polygon, as always.
+            // Clip at the courtyard walls: the SAME clipped polygon is
+            // drawn below and tested in IsSafe(), across the full
+            // -70..+70 slider range.
+            shadowPolys[i] = ShadowMath.ClipToRect(
+                ShadowMath.PillarShadowPolygon(
+                    level.pillars[i] - dir * level.pillarRadius,
+                    level.pillarRadius + 0.20f, moonAngle,
+                    level.shadowLength + level.pillarRadius),
+                CourtMin, CourtMax);
             SetSoftQuad(shadowMeshes[i], shadowPolys[i]);
         }
         UpdateMoonLight();
@@ -769,35 +811,56 @@ public class Game3D : MonoBehaviour
         // just above the pedestal cup.
         gemObj = new GameObject("Gem").transform;
         gemObj.SetParent(g.transform, false);
-        gemObj.localPosition = new Vector3(0f, 1.62f, 0f);
-        Vector3[] verts = new Vector3[]
-        {
-            new Vector3(0f, 0.4f, 0f), new Vector3(0f, -0.52f, 0f),
-            new Vector3(0.4f, 0.04f, 0f), new Vector3(0f, 0.04f, 0.4f),
-            new Vector3(-0.4f, 0.04f, 0f), new Vector3(0f, 0.04f, -0.4f)
-        };
+        gemObj.localPosition = new Vector3(0f, 1.86f, 0f);
+        // Large faceted gem: 8-sided crown table + girdle + pointed
+        // pavilion, flat-shaded facets (non-indexed triangles).
+        var vertsList = new List<Vector3>();
         var tris = new List<int>();
-        for (int i = 0; i < 4; i++)
+        const int facets = 8;
+        for (int i = 0; i < facets; i++)
         {
-            int a = 2 + i, b = 2 + (i + 1) % 4;
-            tris.Add(0); tris.Add(b); tris.Add(a);
-            tris.Add(1); tris.Add(a); tris.Add(b);
+            float a0 = i * Mathf.PI * 2f / facets;
+            float a1 = (i + 1) * Mathf.PI * 2f / facets;
+            var g0 = new Vector3(Mathf.Cos(a0) * 0.58f, 0.05f, Mathf.Sin(a0) * 0.58f);
+            var g1 = new Vector3(Mathf.Cos(a1) * 0.58f, 0.05f, Mathf.Sin(a1) * 0.58f);
+            var t0 = new Vector3(Mathf.Cos(a0) * 0.34f, 0.42f, Mathf.Sin(a0) * 0.34f);
+            var t1 = new Vector3(Mathf.Cos(a1) * 0.34f, 0.42f, Mathf.Sin(a1) * 0.34f);
+            var tip = new Vector3(0f, -0.78f, 0f);
+            var top = new Vector3(0f, 0.46f, 0f);
+            int b0 = vertsList.Count;
+            vertsList.Add(g0); vertsList.Add(g1); vertsList.Add(t1); vertsList.Add(t0);
+            tris.Add(b0); tris.Add(b0 + 1); tris.Add(b0 + 2);
+            tris.Add(b0); tris.Add(b0 + 2); tris.Add(b0 + 3);
+            b0 = vertsList.Count;
+            vertsList.Add(t0); vertsList.Add(t1); vertsList.Add(top);
+            tris.Add(b0); tris.Add(b0 + 1); tris.Add(b0 + 2);
+            b0 = vertsList.Count;
+            vertsList.Add(g1); vertsList.Add(g0); vertsList.Add(tip);
+            tris.Add(b0); tris.Add(b0 + 1); tris.Add(b0 + 2);
         }
+        Vector3[] verts = vertsList.ToArray();
         Mesh gemMesh = new Mesh(); gemMesh.vertices = verts; gemMesh.triangles = tris.ToArray();
         gemMesh.RecalculateNormals();
         gemObj.gameObject.AddComponent<MeshFilter>().mesh = gemMesh;
         gemObj.gameObject.AddComponent<MeshRenderer>().material =
-            Mat(new Color(0.15f, 0.95f, 0.85f), 1.15f);
+            Mat(new Color(0.10f, 1f, 0.88f), 2.6f);
         var gl = new GameObject("GemLight");
         gl.transform.SetParent(g.transform, false);
         gl.transform.localPosition = new Vector3(0f, 1.75f, 0f);
         Light gemLight = gl.AddComponent<Light>();
         gemLight.type = LightType.Point;
         gemLight.color = new Color(0.2f, 0.95f, 0.85f);
-        gemLight.intensity = 1.1f;
-        gemLight.range = 4.5f;
+        gemLight.intensity = 2.2f;
+        gemLight.range = 6.5f;
         gemLight.shadows = LightShadows.None;
+        var sparkMat = Mat(new Color(0.65f, 1f, 0.95f), 3f);
+        foreach (var sp in new Vector3[] {
+            new Vector3(0.72f, 2.25f, 0.2f), new Vector3(-0.68f, 2.0f, -0.15f),
+            new Vector3(0.25f, 2.62f, -0.4f), new Vector3(-0.35f, 2.45f, 0.45f) })
+            Sph("GemSparkle", g.transform, sp, Vector3.one * 0.09f, sparkMat);
     }
+
+    // (sparkles added in BuildGemPlatform above via GemSparkle objects)
 
     // Chibi thief, real 3D: shoes on the ground, legs, cloak + cape,
     // torso, belt, arms, loot bag, hood with tip, black mask face,
@@ -815,6 +878,7 @@ public class Game3D : MonoBehaviour
         thiefRoot.SetParent(root.transform, false);
         thiefBody = new GameObject("Body").transform;
         thiefBody.SetParent(thiefRoot, false);
+        thiefBody.localScale = Vector3.one * 1.3f;   // 30% bigger, feet stay at y=0
 
         legL = Limb(thiefBody, new Vector3(-0.14f, 0.46f, 0f), purpleDark);
         legR = Limb(thiefBody, new Vector3(0.14f, 0.46f, 0f), purpleDark);
@@ -823,9 +887,9 @@ public class Game3D : MonoBehaviour
             Box("Shoe", leg, new Vector3(0f, -0.42f, 0.07f),
                 new Vector3(0.2f, 0.09f, 0.34f), black);
         // Cape behind, cloak cone, torso, belt + buckle.
-        var cape = Cone("Cape", thiefBody, new Vector3(0f, 0.34f, -0.24f),
-                        0.42f, 1.05f, purpleDark, 12);
-        cape.transform.localScale = new Vector3(1f, 1f, 0.45f);
+        var cape = Cone("Cape", thiefBody, new Vector3(0f, 0.30f, -0.30f),
+                        0.54f, 1.30f, purpleDark, 14);
+        cape.transform.localScale = new Vector3(1.15f, 1f, 0.42f);
         Cone("Cloak", thiefBody, new Vector3(0f, 0.36f, 0f), 0.4f, 0.8f, purple, 14);
         Caps("Torso", thiefBody, new Vector3(0f, 0.88f, 0f), 0.56f, 0.8f, purple);
         Cyl("Belt", thiefBody, new Vector3(0f, 0.7f, 0f), 0.58f, 0.13f, tan);
@@ -846,12 +910,17 @@ public class Game3D : MonoBehaviour
         hoodTip = Cone("HoodTip", thiefBody, new Vector3(0f, 1.66f, -0.12f),
                        0.3f, 0.58f, purpleDark, 12).transform;
         hoodTip.rotation = Quaternion.Euler(-40f, 0f, 0f);
-        Sph("Face", thiefBody, new Vector3(0f, 1.42f, 0.21f),
-            new Vector3(0.55f, 0.59f, 0.43f), black);
-        Sph("EyeL", thiefBody, new Vector3(-0.145f, 1.47f, 0.4f),
-            Vector3.one * 0.18f, eyeMat);
-        Sph("EyeR", thiefBody, new Vector3(0.145f, 1.47f, 0.4f),
-            Vector3.one * 0.18f, eyeMat);
+        Sph("Face", thiefBody, new Vector3(0f, 1.42f, 0.24f),
+            new Vector3(0.62f, 0.66f, 0.48f), black);
+        // Hood rim framing the mask face + mask strap.
+        Sph("HoodRim", thiefBody, new Vector3(0f, 1.50f, 0.30f),
+            new Vector3(0.70f, 0.72f, 0.30f), purpleDark);
+        Sph("MaskFace", thiefBody, new Vector3(0f, 1.42f, 0.38f),
+            new Vector3(0.52f, 0.56f, 0.34f), black);
+        Sph("EyeL", thiefBody, new Vector3(-0.15f, 1.48f, 0.52f),
+            Vector3.one * 0.23f, eyeMat);
+        Sph("EyeR", thiefBody, new Vector3(0.15f, 1.48f, 0.52f),
+            Vector3.one * 0.23f, eyeMat);
         // Small soft contact shadow (gradient disc, feet stay grounded).
         var cs = new GameObject("ContactShadow");
         cs.transform.SetParent(thiefRoot, false);
@@ -1039,28 +1108,28 @@ public class Game3D : MonoBehaviour
         float sy1 = safe.yMax / Mathf.Max(1, Screen.height);
 
         // Top panel: dark navy with a thin gold border (4px), 150 tall.
-        var navy = new Color(0.04f, 0.05f, 0.14f, 0.97f);
+        var navy = new Color(0.015f, 0.035f, 0.20f, 0.98f);
         MakeImage(c, "HudBorder", quadSprite, Gold,
                   new Vector2(sx0, sy1), new Vector2(sx1, sy1),
                   new Vector2(8f, -150f), new Vector2(-8f, -8f));
         var hudInner = MakeImage(c, "HudInner", quadSprite, navy,
                   new Vector2(sx0, sy1), new Vector2(sx1, sy1),
                   new Vector2(12f, -146f), new Vector2(-12f, -12f));
-        hudText = MakeText(hudInner.transform, "LEVEL 1 3D  STEAL THE GEM!", 40,
-                  Color.white, new Vector2(0f, 0.52f), new Vector2(1f, 1f),
-                  new Vector2(24f, 0f), new Vector2(-140f, -8f));
+        hudText = MakeText(hudInner.transform, "LEVEL 1 3D  STEAL THE GEM!", 38,
+                  Color.white, new Vector2(0f, 0.55f), new Vector2(1f, 1f),
+                  new Vector2(20f, 0f), new Vector2(-128f, -6f));
         hudText.resizeTextForBestFit = true;
         hudText.resizeTextMinSize = 24;
         hudText.resizeTextMaxSize = 40;
-        hudText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        hudText.horizontalOverflow = HorizontalWrapMode.Overflow;
         hintText = MakeText(hudInner.transform, "Tap to move", 34,
                   new Color(0.85f, 0.82f, 1f),
-                  new Vector2(0f, 0f), new Vector2(1f, 0.48f),
-                  new Vector2(24f, 8f), new Vector2(-140f, 0f));
+                  new Vector2(0f, 0f), new Vector2(1f, 0.50f),
+                  new Vector2(20f, 6f), new Vector2(-128f, 0f));
         hintText.resizeTextForBestFit = true;
         hintText.resizeTextMinSize = 22;
         hintText.resizeTextMaxSize = 34;
-        hintText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        hintText.horizontalOverflow = HorizontalWrapMode.Overflow;
 
         // Pause button, clear of the text, inside the safe area.
         var pauseGo = UIObject("PauseButton", c);
@@ -1127,7 +1196,7 @@ public class Game3D : MonoBehaviour
         overlay = UIObject("Overlay", c);
         var oImg = overlay.AddComponent<Image>();
         oImg.sprite = quadSprite;
-        oImg.color = new Color(0.08f, 0.06f, 0.20f, 0.90f);
+        oImg.color = new Color(0.015f, 0.035f, 0.20f, 0.92f);
         oImg.raycastTarget = true;
         SetRect(overlay, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
         overlayTitle = MakeText(overlay.transform, "", 84, Gold,
@@ -1443,9 +1512,10 @@ public class Game3D : MonoBehaviour
     void UpdateHud()
     {
         if (hudText != null)
-            hudText.text = "LEVEL 1 3D   STEAL THE GEM!   " +
-                           elapsed.ToString("0") + "s  Moves " + moonMoves;
-        if (hintText != null) hintText.text = "Tap to move";
+            hudText.text = "LEVEL 1 3D   STEAL THE GEM!";
+        if (hintText != null)
+            hintText.text = "Tap to move    " + elapsed.ToString("0") +
+                            "s    Moves " + moonMoves;
     }
 
     void Update()
@@ -1455,12 +1525,12 @@ public class Game3D : MonoBehaviour
         {
             gemObj.Rotate(0f, 55f * Time.deltaTime, 0f);
             var p = gemObj.localPosition;
-            p.y = 1.62f + Mathf.Sin(Time.time * 2.4f) * 0.07f;
+            p.y = 1.86f + Mathf.Sin(Time.time * 2.4f) * 0.07f;
             gemObj.localPosition = p;
         }
         for (int i = 0; i < lanternLights.Count; i++)
             lanternLights[i].intensity =
-                0.85f + Mathf.Sin(Time.time * 9f + i * 1.7f) * 0.10f;
+                1.7f + Mathf.Sin(Time.time * 9f + i * 1.7f) * 0.10f;
 
         if (paused || finished) return;
         elapsed += Time.deltaTime;
