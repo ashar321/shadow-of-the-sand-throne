@@ -49,7 +49,7 @@ public class Game3D : MonoBehaviour
     // 3D objects
     Transform thiefRoot, thiefBody, armL, armR, legL, legR, hoodTip;
     float walkPhase;
-    float facingYaw = 0f;
+    float facingYaw = -160f;   // face toward camera at idle (see MoveThief)
     Transform gemObj;
     readonly List<Mesh> shadowMeshes = new List<Mesh>();
     readonly List<Mesh> shadowEdgeMeshes = new List<Mesh>();
@@ -184,12 +184,17 @@ public class Game3D : MonoBehaviour
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.05f, 0.05f, 0.14f);
         float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
-        cam.fieldOfView = aspect < 0.55f ? 68f : 60f;
+        cam.fieldOfView = aspect < 0.55f ? 62f : 56f;
         cam.nearClipPlane = 0.1f;
         cam.farClipPlane = 80f;
-        // Isometric-style: high, tilted ~50 degrees, courtyard fills portrait.
-        go.transform.position = new Vector3(0f, 12.8f, -10.6f);
-        go.transform.LookAt(new Vector3(0f, 0f, 0.35f));
+        // Angled isometric like the concept: ~53 degree pitch with a
+        // slight yaw so the courtyard reads as a diamond, not top-down.
+        // Look target shifted toward the thief end so the courtyard sits
+        // between the HUD (top) and the moon panel (bottom), with the
+        // gem and thief both clear of them. Drag uses a ground-plane
+        // raycast, so mapping stays correct at any camera angle.
+        go.transform.position = new Vector3(-4.2f, 16.0f, -11.0f);
+        go.transform.LookAt(new Vector3(0.2f, 0f, -0.6f));
         cam.depth = 5f;   // renders over the (disabled) 2D camera
 
         RenderSettings.fog = true;
@@ -599,12 +604,12 @@ public class Game3D : MonoBehaviour
         hoodTip = Cone("HoodTip", thiefBody, new Vector3(0f, 1.62f, -0.10f),
                        0.30f, 0.55f, purpleDark, 12).transform;
         hoodTip.rotation = Quaternion.Euler(-38f, 0f, 0f);
-        Sph("Face", thiefBody, new Vector3(0f, 1.38f, 0.20f),
-            new Vector3(0.52f, 0.56f, 0.40f), black);
-        Sph("EyeL", thiefBody, new Vector3(-0.13f, 1.42f, 0.38f),
-            Vector3.one * 0.13f, eyeMat);
-        Sph("EyeR", thiefBody, new Vector3(0.13f, 1.42f, 0.38f),
-            Vector3.one * 0.13f, eyeMat);
+        Sph("Face", thiefBody, new Vector3(0f, 1.38f, 0.22f),
+            new Vector3(0.54f, 0.58f, 0.42f), black);
+        Sph("EyeL", thiefBody, new Vector3(-0.14f, 1.43f, 0.41f),
+            Vector3.one * 0.17f, eyeMat);
+        Sph("EyeR", thiefBody, new Vector3(0.14f, 1.43f, 0.41f),
+            Vector3.one * 0.17f, eyeMat);
         // Soft contact disc under thief (thin dark cylinder).
         Cyl("ContactShadow", thiefRoot, new Vector3(0f, 0.045f, 0f),
             0.85f, 0.02f, Mat(new Color(0.05f, 0.04f, 0.12f)));
@@ -759,30 +764,49 @@ public class Game3D : MonoBehaviour
         canvasGo.AddComponent<GraphicRaycaster>();
         var c = canvasGo.transform;
 
-        // Gold-framed top bar.
+        // Safe-area fractions so the gold frames never clip at the edges
+        // or under a notch / gesture bar.
+        var safe = Screen.safeArea;
+        float sx0 = safe.xMin / Mathf.Max(1, Screen.width);
+        float sx1 = safe.xMax / Mathf.Max(1, Screen.width);
+        float sy0 = safe.yMin / Mathf.Max(1, Screen.height);
+        float sy1 = safe.yMax / Mathf.Max(1, Screen.height);
+
+        // Gold-framed top bar, inside the safe area.
         MakeImage(c, "HudFrame", quadSprite, Gold,
-                  new Vector2(0f, 1f), new Vector2(1f, 1f),
+                  new Vector2(sx0, sy1), new Vector2(sx1, sy1),
                   new Vector2(10f, -166f), new Vector2(-10f, -10f));
         var hudInner = MakeImage(c, "HudInner", quadSprite,
                   new Color(0.10f, 0.08f, 0.26f, 0.97f),
-                  new Vector2(0f, 1f), new Vector2(1f, 1f),
+                  new Vector2(sx0, sy1), new Vector2(sx1, sy1),
                   new Vector2(20f, -156f), new Vector2(-20f, -20f));
-        hudText = MakeText(hudInner.transform, "LEVEL 1 3D   STEAL THE GEM!", 46,
+        hudText = MakeText(hudInner.transform, "LEVEL 1 3D   STEAL THE GEM!", 42,
                   Color.white, new Vector2(0f, 0.5f), new Vector2(1f, 1f),
-                  new Vector2(10f, 0f), new Vector2(-140f, 0f));
-        hintText = MakeText(hudInner.transform, "Tap to move", 38,
+                  new Vector2(16f, 0f), new Vector2(-150f, 0f));
+        // Best-fit + wrap: the long HUD line (level/objective/time/moves)
+        // shrinks to fit its rect instead of overflowing and clipping,
+        // and the reserved 150px on the right keeps it clear of pause.
+        hudText.resizeTextForBestFit = true;
+        hudText.resizeTextMinSize = 24;
+        hudText.resizeTextMaxSize = 42;
+        hudText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        hintText = MakeText(hudInner.transform, "Tap to move", 36,
                   new Color(0.85f, 0.82f, 1f),
                   new Vector2(0f, 0f), new Vector2(1f, 0.5f),
-                  new Vector2(10f, 0f), new Vector2(-140f, 0f));
+                  new Vector2(16f, 0f), new Vector2(-150f, 0f));
+        hintText.resizeTextForBestFit = true;
+        hintText.resizeTextMinSize = 22;
+        hintText.resizeTextMaxSize = 36;
+        hintText.horizontalOverflow = HorizontalWrapMode.Wrap;
 
-        // Pause button, clear of the text.
+        // Pause button, clear of the text, inside the safe area.
         var pauseGo = UIObject("PauseButton", c);
         var pImg = pauseGo.AddComponent<Image>();
         pImg.sprite = circleSprite;
         pImg.color = new Color(0.30f, 0.22f, 0.55f, 0.95f);
         pImg.raycastTarget = true;
         var prt = (RectTransform)pauseGo.transform;
-        prt.anchorMin = prt.anchorMax = new Vector2(1f, 1f);
+        prt.anchorMin = prt.anchorMax = new Vector2(sx1, sy1);
         prt.pivot = new Vector2(1f, 1f);
         prt.anchoredPosition = new Vector2(-30f, -30f);
         prt.sizeDelta = new Vector2(96f, 96f);
@@ -794,11 +818,11 @@ public class Game3D : MonoBehaviour
 
         // Moon zone: gold-framed panel, dotted arc, glowing crescent.
         MakeImage(c, "MoonFrame", quadSprite, Gold,
-                  new Vector2(0f, 0f), new Vector2(1f, 0f),
+                  new Vector2(sx0, sy0), new Vector2(sx1, sy0),
                   new Vector2(10f, 10f), new Vector2(-10f, 352f));
         var panel = MakeImage(c, "MoonPanel", quadSprite,
                   new Color(0.10f, 0.08f, 0.26f, 0.95f),
-                  new Vector2(0f, 0f), new Vector2(1f, 0f),
+                  new Vector2(sx0, sy0), new Vector2(sx1, sy0),
                   new Vector2(20f, 20f), new Vector2(-20f, 342f));
         MakeText(panel.transform, "MOON SLIDER", 42, Gold,
                  new Vector2(0f, 1f), new Vector2(1f, 1f),
@@ -907,6 +931,7 @@ public class Game3D : MonoBehaviour
         moonMoves = 0;
         finished = false;
         paused = false;
+        facingYaw = -160f;   // idle: face/eyes toward the camera
         dragMoving = dragActive = moonDragging = false;
         if (overlay != null) overlay.SetActive(false);
         UpdateShadows();
@@ -1057,8 +1082,15 @@ public class Game3D : MonoBehaviour
                 float step = Mathf.Min(dist, level.moveSpeed * dt);
                 thiefPos += to.normalized * step;
                 moving = true;
-                float targetYaw = Mathf.Atan2(to.x, to.y) * Mathf.Rad2Deg;
-                facingYaw = Mathf.LerpAngle(facingYaw, targetYaw,
+                float moveYaw = Mathf.Atan2(to.x, to.y) * Mathf.Rad2Deg;
+                // Stylised facing like the concept: the model only turns
+                // part-way toward the movement direction, biased toward
+                // the camera (yaw -160), so hood/face/eyes stay readable
+                // even when sneaking up-screen away from the camera.
+                const float camYaw = -160f;
+                float displayYaw = camYaw + Mathf.Clamp(
+                    Mathf.DeltaAngle(camYaw, moveYaw) * 0.35f, -60f, 60f);
+                facingYaw = Mathf.LerpAngle(facingYaw, displayYaw,
                                             1f - Mathf.Exp(-12f * dt));
             }
         }
@@ -1070,6 +1102,9 @@ public class Game3D : MonoBehaviour
             if (d.magnitude < min && d.magnitude > 0.0001f)
                 thiefPos = p + d.normalized * min;
         }
+        if (!moving)
+            facingYaw = Mathf.LerpAngle(facingYaw, -160f,
+                                        1f - Mathf.Exp(-6f * dt));
         thiefPos.x = Mathf.Clamp(thiefPos.x,
                                  -level.playfieldHalf.x, level.playfieldHalf.x);
         thiefPos.y = Mathf.Clamp(thiefPos.y,

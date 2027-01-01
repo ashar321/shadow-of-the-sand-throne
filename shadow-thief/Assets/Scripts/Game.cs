@@ -1068,16 +1068,77 @@ public class Game : MonoBehaviour
     }
 
     // 3D level-1 prototype (visual comparison). 2D game stays intact:
-    // hide its canvas/camera, disable its Update, restore on exit.
+    // hide its canvas/camera AND every 2D world object, disable its
+    // Update, restore on exit. The 3D camera renders the whole scene,
+    // so hiding only the canvas/camera left the 2D sprites (walls,
+    // statues, gate, lanterns, pedestals, gem) drawn over the 3D scene.
+    readonly List<GameObject> hiddenFor3D = new List<GameObject>();
+    readonly List<bool> hiddenFor3DWasActive = new List<bool>();
+
+    void Set2DWorldVisible(bool visible)
+    {
+        if (!visible)
+        {
+            hiddenFor3D.Clear();
+            hiddenFor3DWasActive.Clear();
+            // Everything that can draw in the 2D world right now: sprite,
+            // mesh (floor/shadows/cones) and line (warning ring) renderers.
+            // Collected before the 3D prototype creates any objects, so
+            // nothing 3D is ever caught by this.
+            var seen = new HashSet<GameObject>();
+            foreach (var r in FindObjectsOfType<Renderer>())
+            {
+                if (r == null || r.gameObject == null) continue;
+                var top = r.transform.root.gameObject;
+                if (!seen.Add(top)) continue;
+                hiddenFor3D.Add(top);
+                hiddenFor3DWasActive.Add(top.activeSelf);
+                top.SetActive(false);
+            }
+            // Belt and braces: known 2D roots even if a renderer is missing.
+            foreach (var go in levelObjects) HideFor3D(go);
+            foreach (var go in courtyardObjects) HideFor3D(go);
+            if (thief != null) HideFor3D(thief.gameObject);
+            if (destMarker != null) HideFor3D(destMarker.gameObject);
+            if (warningRing != null) HideFor3D(warningRing.gameObject);
+            if (gemTransform != null) HideFor3D(gemTransform.gameObject);
+            foreach (var g in guardStates)
+            {
+                if (g.body != null) HideFor3D(g.body.gameObject);
+                if (g.cone != null) HideFor3D(g.cone.gameObject);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < hiddenFor3D.Count; i++)
+                if (hiddenFor3D[i] != null)
+                    hiddenFor3D[i].SetActive(hiddenFor3DWasActive[i]);
+            hiddenFor3D.Clear();
+            hiddenFor3DWasActive.Clear();
+        }
+    }
+
+    void HideFor3D(GameObject go)
+    {
+        if (go == null) return;
+        var top = go.transform.root.gameObject;
+        if (hiddenFor3D.Contains(top)) return;
+        hiddenFor3D.Add(top);
+        hiddenFor3DWasActive.Add(top.activeSelf);
+        top.SetActive(false);
+    }
+
     void Start3DPrototype()
     {
         if (canvasGoRef != null) canvasGoRef.SetActive(false);
         if (cam != null) cam.enabled = false;
+        Set2DWorldVisible(false);
         enabled = false;
         var go = new GameObject("ShadowThief3DPrototype");
         var proto = go.AddComponent<Game3D>();
         proto.onExitToMenu = () =>
         {
+            Set2DWorldVisible(true);
             if (canvasGoRef != null) canvasGoRef.SetActive(true);
             if (cam != null) cam.enabled = true;
             enabled = true;
