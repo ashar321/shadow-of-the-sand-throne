@@ -51,16 +51,8 @@ public class Game3D : MonoBehaviour
     float walkPhase;
     float facingYaw = -160f;   // face toward camera at idle (see MoveThief)
     Transform gemObj;
-    // Generated/user concept-art billboards (see ASSETS-3D.md).
-    readonly List<Transform> billboards = new List<Transform>();
-    SpriteRenderer thiefSpriteR;
-    Sprite thiefIdleSprite, thiefWalkSprite;
-    bool thiefMoving;
     float thiefFlip = 1f;
-    Transform gemSpriteT;
-    float gemSpriteBaseY;
     readonly List<Mesh> shadowMeshes = new List<Mesh>();
-    readonly List<Mesh> shadowEdgeMeshes = new List<Mesh>();
     MeshRenderer warningRing;
     Material warningMat;
 
@@ -75,6 +67,17 @@ public class Game3D : MonoBehaviour
     public void Init()
     {
         level = LevelData.CreateLevels()[0];
+        // Step-1 3D test layout: six pillars in two staggered columns.
+        // BFS-verified (grid 0.06, pillar collision included) to have a
+        // continuous pure-shadow route start -> gem at moon angle +30
+        // with shadowLength 5.5 and shadows starting at the pillar base.
+        level.pillars = new[]
+        {
+            new Vector2(-0.85f, -3.8f), new Vector2(0.85f, -2.28f),
+            new Vector2(-0.85f, -0.76f), new Vector2(0.85f, 0.76f),
+            new Vector2(-0.85f, 2.28f), new Vector2(0.85f, 3.8f)
+        };
+        level.shadowLength = 5.5f;
         var loaded = Resources.Load<Material>("Mat3D");
         baseMat = loaded != null ? new Material(loaded)
                                  : new Material(Shader.Find("Standard"));
@@ -182,66 +185,6 @@ public class Game3D : MonoBehaviour
 
     static Vector3 W(Vector2 v, float y = 0f) { return new Vector3(v.x, y, v.y); }
 
-    // Sprites/textures ship as base64 TextAssets (same route as Game.cs).
-    static Texture2D LoadTex(string name, bool mirror = false)
-    {
-        var asset = Resources.Load<TextAsset>("Sprites/" + name);
-        if (asset == null) return null;
-        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-        if (!tex.LoadImage(System.Convert.FromBase64String(asset.text))) return null;
-        tex.wrapMode = mirror ? TextureWrapMode.Mirror : TextureWrapMode.Repeat;
-        tex.filterMode = FilterMode.Bilinear;
-        return tex;
-    }
-
-    static Sprite LoadSprite3D(string name, float pivotY = 0.02f)
-    {
-        var tex = LoadTex(name);
-        if (tex == null) return null;
-        tex.wrapMode = TextureWrapMode.Clamp;
-        return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height),
-                             new Vector2(0.5f, pivotY), tex.height);
-    }
-
-    // Billboard sprite standing on the ground at pos; height in world
-    // units, optional explicit width (pillar base = collision diameter).
-    Transform Billboard(string name, Transform parent, Vector2 pos,
-                        Sprite sprite, float height, float width = -1f)
-    {
-        if (sprite == null) return null;
-        var go = new GameObject(name);
-        go.transform.SetParent(parent, false);
-        go.transform.position = W(pos);
-        float aspect = sprite.rect.width / sprite.rect.height;
-        float w = width > 0f ? width : height * aspect;
-        go.transform.localScale = new Vector3(w / aspect, height, 1f);
-        var sr = go.AddComponent<SpriteRenderer>();
-        sr.sprite = sprite;
-        FaceCamera(go.transform);
-        billboards.Add(go.transform);
-        return go.transform;
-    }
-
-    void FaceCamera(Transform tr)
-    {
-        if (cam == null) return;
-        var target = cam.transform.position;
-        target.y = tr.position.y;
-        if ((target - tr.position).sqrMagnitude > 0.001f)
-            tr.LookAt(target);
-    }
-
-    Material TexMat(string name, Vector2 scale, Color tint)
-    {
-        var tex = LoadTex(name, mirror: true);
-        if (tex == null) return Mat(tint);
-        var m = new Material(baseMat);
-        m.mainTexture = tex;
-        m.mainTextureScale = scale;
-        m.color = tint;
-        return m;
-    }
-
     // ---------- scene ----------
 
     void BuildCameraAndLights()
@@ -250,48 +193,68 @@ public class Game3D : MonoBehaviour
         go.transform.SetParent(root.transform, false);
         cam = go.AddComponent<Camera>();
         cam.clearFlags = CameraClearFlags.SolidColor;
-        cam.backgroundColor = new Color(0.05f, 0.05f, 0.14f);
-        float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
-        cam.fieldOfView = aspect < 0.55f ? 62f : 56f;
+        cam.backgroundColor = new Color(0.04f, 0.04f, 0.11f);
         cam.orthographic = true;
-        cam.orthographicSize = aspect < 0.55f ? 8.1f : 7.2f;
         cam.nearClipPlane = 0.1f;
-        cam.farClipPlane = 80f;
-        // Angled isometric like the concept: ~53 degree pitch with a
-        // slight yaw so the courtyard reads as a diamond, not top-down.
-        // Look target shifted toward the thief end so the courtyard sits
-        // between the HUD (top) and the moon panel (bottom), with the
-        // gem and thief both clear of them. Drag uses a ground-plane
-        // raycast, so mapping stays correct at any camera angle.
-        go.transform.position = new Vector3(-4.2f, 16.0f, -11.0f);
-        go.transform.LookAt(new Vector3(0.2f, 0f, -0.6f));
-        cam.depth = 5f;   // renders over the (disabled) 2D camera
+        cam.farClipPlane = 90f;
+        // Slight-yaw isometric. FitCamera() below sizes the orthographic
+        // frustum from the actual courtyard bounds and the panel heights,
+        // so the whole courtyard sits between the top and bottom panels
+        // on any aspect / safe area.
+        go.transform.position = new Vector3(-2.4f, 17.5f, -12.5f);
+        go.transform.LookAt(new Vector3(0f, 0f, 0.1f));
+        cam.depth = 5f;
+        FitCamera();
 
         RenderSettings.fog = true;
         RenderSettings.fogMode = FogMode.ExponentialSquared;
-        RenderSettings.fogColor = new Color(0.07f, 0.07f, 0.18f);
-        RenderSettings.fogDensity = 0.012f;
+        RenderSettings.fogColor = new Color(0.06f, 0.06f, 0.16f);
+        RenderSettings.fogDensity = 0.008f;
         RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-        RenderSettings.ambientLight = new Color(0.32f, 0.34f, 0.48f);
+        RenderSettings.ambientLight = new Color(0.34f, 0.36f, 0.50f);
 
         var moonGo = new GameObject("Moonlight");
         moonGo.transform.SetParent(root.transform, false);
         moonLight = moonGo.AddComponent<Light>();
         moonLight.type = LightType.Directional;
-        moonLight.color = new Color(0.75f, 0.82f, 1f);
-        moonLight.intensity = 0.85f;
-        moonLight.shadows = LightShadows.None;   // gameplay shadows are the polygons
+        moonLight.color = new Color(0.78f, 0.84f, 1f);
+        moonLight.intensity = 0.9f;
+        moonLight.shadows = LightShadows.None;
         UpdateMoonLight();
+    }
 
-        // Visible moon in the sky behind the building.
-        Sph("Moon", root.transform, new Vector3(-4.5f, 9.5f, 16f),
-            Vector3.one * 2.2f, Mat(new Color(1f, 0.93f, 0.75f), 1.2f));
+    // Orthographic fit: project the courtyard bounds (walls + facade top)
+    // into camera space; size so width fits the screen and height fits
+    // between the top panel (~150/1920) and moon panel (~300/1920),
+    // then shift the view so the courtyard centres in that free band.
+    void FitCamera()
+    {
+        float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
+        var safe = Screen.safeArea;
+        float topFrac = 150f / 1920f + (1f - safe.yMax / Mathf.Max(1, Screen.height));
+        float botFrac = 300f / 1920f + safe.yMin / Mathf.Max(1, Screen.height);
+        float availH = Mathf.Max(0.4f, 1f - topFrac - botFrac);
+        float ex = 0f, ey = 0f;
+        foreach (float x in new[] { -3.9f, 3.9f })
+        foreach (float y in new[] { 0f, 4.3f })
+        foreach (float z in new[] { -6.7f, 7.3f })
+        {
+            var local = cam.transform.InverseTransformPoint(new Vector3(x, y, z));
+            ex = Mathf.Max(ex, Mathf.Abs(local.x));
+            ey = Mathf.Max(ey, Mathf.Abs(local.y));
+        }
+        float size = Mathf.Max(ex / Mathf.Max(0.3f, aspect), ey / availH) * 1.04f;
+        cam.orthographicSize = size;
+        // Centre of the free band is above screen centre; shift camera and
+        // target down the camera-up axis so the courtyard moves up into it.
+        float bandCentre = botFrac + availH / 2f;          // fraction from bottom
+        float shift = (bandCentre - 0.5f) * 2f * size;
+        cam.transform.position -= cam.transform.up * shift;
     }
 
     void UpdateMoonLight()
     {
         if (moonLight == null) return;
-        // Light comes from opposite the shadow direction.
         moonLight.transform.rotation =
             Quaternion.Euler(55f, 180f + moonAngle, 0f);
     }
@@ -299,167 +262,264 @@ public class Game3D : MonoBehaviour
     void BuildCourtyard()
     {
         var t = root.transform;
-        var slabA = Mat(new Color(0.36f, 0.38f, 0.52f));
-        var slabB = Mat(new Color(0.30f, 0.32f, 0.46f));
-        var slabC = Mat(new Color(0.40f, 0.40f, 0.55f));
-        // Surrounding ground so the courtyard never floats on void.
-        Box("OuterGround", t, new Vector3(0f, -0.32f, 0f),
-            new Vector3(40f, 0.3f, 40f), Mat(new Color(0.13f, 0.14f, 0.24f)));
-        // Generated large-slab stone floor texture (mirrored tiling).
-        Box("CourtyardFloor", t, new Vector3(0f, -0.06f, 0f),
-            new Vector3(7.0f, 0.12f, 12.6f),
-            TexMat("gen_floor", new Vector2(2f, 3.5f), Color.white));
-        // Gold-edged border.
+        var stone = Mat(new Color(0.42f, 0.44f, 0.56f));
+        var stoneDark = Mat(new Color(0.32f, 0.33f, 0.45f));
         var goldTrim = Mat(new Color(0.72f, 0.55f, 0.22f), 0.15f);
-        Box("BorderL", t, new Vector3(-3.58f, 0.02f, 0f), new Vector3(0.14f, 0.16f, 12.8f), goldTrim);
-        Box("BorderR", t, new Vector3(3.58f, 0.02f, 0f), new Vector3(0.14f, 0.16f, 12.8f), goldTrim);
-        Box("BorderB", t, new Vector3(0f, 0.02f, -6.38f), new Vector3(7.3f, 0.16f, 0.14f), goldTrim);
-
-        var wallMat = TexMat("gen_walltex", new Vector2(6f, 1f),
-                             new Color(0.75f, 0.75f, 0.9f));
-        var wallDark = Mat(new Color(0.34f, 0.34f, 0.44f));
-        var roofMat = Mat(new Color(0.38f, 0.20f, 0.22f));
-
-        // Side walls with caps and posts (enclosing the courtyard).
-        foreach (float sx in new[] { -3.95f, 3.95f })
+        // Surrounding ground.
+        Box("OuterGround", t, new Vector3(0f, -0.34f, 0f),
+            new Vector3(42f, 0.3f, 42f), Mat(new Color(0.11f, 0.12f, 0.22f)));
+        // Large stone slabs (real 3D tiles with grout gaps, alternating tone).
+        var slabMats = new[]
         {
-            Box("SideWall", t, new Vector3(sx, 0.55f, 0f),
-                new Vector3(0.45f, 1.1f, 12.9f), wallMat);
-            Box("SideWallCap", t, new Vector3(sx, 1.16f, 0f),
-                new Vector3(0.6f, 0.14f, 12.9f), wallDark);
-            for (int i = 0; i < 5; i++)
-            {
-                float z = -6f + i * 3f;
-                Box("WallPost", t, new Vector3(sx, 0.8f, z),
-                    new Vector3(0.62f, 1.6f, 0.62f), wallDark);
-                Sph("PostBall", t, new Vector3(sx, 1.72f, z),
-                    Vector3.one * 0.34f, wallMat);
-            }
-        }
-        // Front low wall + gate hint at the bottom (behind the thief start).
-        Box("FrontWallL", t, new Vector3(-2.6f, 0.45f, -6.7f),
-            new Vector3(2.6f, 0.9f, 0.4f), wallMat);
-        Box("FrontWallR", t, new Vector3(2.6f, 0.45f, -6.7f),
-            new Vector3(2.6f, 0.9f, 0.4f), wallMat);
-
-        // Building facade at the back: wall, pediment roof, columns, windows.
-        Box("Facade", t, new Vector3(0f, 1.7f, 7.35f),
-            new Vector3(8.6f, 3.4f, 0.7f), Mat(new Color(0.38f, 0.38f, 0.50f)));
-        var roof = Box("Roof", t, new Vector3(0f, 3.85f, 7.35f),
-                       new Vector3(9.2f, 0.35f, 1.7f), roofMat);
-        roof.transform.rotation = Quaternion.Euler(18f, 0f, 0f);
-        Box("Pediment", t, new Vector3(0f, 3.55f, 6.95f),
-            new Vector3(3.4f, 0.5f, 0.35f), wallDark, new Vector3(0f, 0f, 0f));
-        var winMat = Mat(new Color(1f, 0.78f, 0.40f), 1.4f);
-        foreach (float wx in new[] { -3.1f, -1.6f, 1.6f, 3.1f })
+            Mat(new Color(0.38f, 0.40f, 0.54f)),
+            Mat(new Color(0.33f, 0.35f, 0.49f)),
+            Mat(new Color(0.42f, 0.42f, 0.56f))
+        };
+        for (int ix = 0; ix < 6; ix++)
+        for (int iz = 0; iz < 12; iz++)
         {
-            Box("Window", t, new Vector3(wx, 2.0f, 6.97f),
-                new Vector3(0.62f, 1.15f, 0.06f), winMat);
-            Cyl("WindowArch", t, new Vector3(wx, 2.58f, 6.97f), 0.62f, 0.06f,
-                winMat, new Vector3(90f, 0f, 0f));
+            float x = -2.75f + ix * 1.1f;
+            float z = -5.775f + iz * 1.05f;
+            Box("Slab", t, new Vector3(x, -0.05f, z),
+                new Vector3(1.04f, 0.1f, 0.99f), slabMats[(ix + iz) % 3]);
         }
-        foreach (float cx in new[] { -2.35f, 2.35f })
-            BuildPillarVisual(t, new Vector2(cx, 6.55f), 2.9f, decorative: true);
-        // Generated museum facade + archway + user gate/wall as billboards
-        // behind the gem end (separate objects, never a flat background).
-        Billboard("MuseumFacade", t, new Vector2(1.15f, 7.15f),
-                  LoadSprite3D("gen_facade"), 4.6f);
-        Billboard("Archway", t, new Vector2(-2.75f, 6.15f),
-                  LoadSprite3D("gen_archway"), 3.0f);
-        Billboard("IronGate", t, new Vector2(-3.15f, -6.55f),
-                  LoadSprite3D("user_gate"), 2.2f);
-        Billboard("WallSegL", t, new Vector2(-3.85f, -3.4f),
-                  LoadSprite3D("gen_wallseg"), 1.35f);
-        Billboard("WallSegR", t, new Vector2(3.85f, 2.6f),
-                  LoadSprite3D("gen_wallseg"), 1.35f);
+        Box("BorderL", t, new Vector3(-3.36f, 0.02f, 0f), new Vector3(0.12f, 0.14f, 12.7f), goldTrim);
+        Box("BorderR", t, new Vector3(3.36f, 0.02f, 0f), new Vector3(0.12f, 0.14f, 12.7f), goldTrim);
+        Box("BorderB", t, new Vector3(0f, 0.02f, -6.36f), new Vector3(6.85f, 0.14f, 0.12f), goldTrim);
+        Box("BorderT", t, new Vector3(0f, 0.02f, 6.36f), new Vector3(6.85f, 0.14f, 0.12f), goldTrim);
 
-        // Archway on the back-left.
-        Box("ArchPostL", t, new Vector3(-3.55f, 1.1f, 5.2f),
-            new Vector3(0.5f, 2.2f, 0.5f), wallDark);
-        Box("ArchPostR", t, new Vector3(-2.15f, 1.1f, 5.2f),
-            new Vector3(0.5f, 2.2f, 0.5f), wallDark);
-        Box("ArchLintel", t, new Vector3(-2.85f, 2.35f, 5.2f),
-            new Vector3(1.95f, 0.45f, 0.55f), wallMat);
+        // Continuous boundary walls, no gaps: sides, back, front (gate
+        // closes the front-centre opening). Brick courses = thin inset
+        // strips; caps and pyramid-capped posts at intervals.
+        BuildWall(t, new Vector3(-3.62f, 0f, 0f), 13.1f, true);
+        BuildWall(t, new Vector3(3.62f, 0f, 0f), 13.1f, true);
+        BuildWall(t, new Vector3(0f, 0f, 6.62f), 7.7f, false);
+        BuildWall(t, new Vector3(-2.42f, 0f, -6.62f), 2.85f, false);
+        BuildWall(t, new Vector3(2.42f, 0f, -6.62f), 2.85f, false);
+        BuildGate(t, new Vector2(0f, -6.62f));
 
-        // Statues flanking the gem end + mid sides.
-        BuildStatue(t, new Vector2(-2.9f, 5.9f));
-        BuildStatue(t, new Vector2(2.9f, 5.9f));
-        BuildStatue(t, new Vector2(-3.15f, -0.6f));
-        BuildStatue(t, new Vector2(3.15f, -0.6f));
+        // Museum facade behind the back wall: body, pediment, roof,
+        // arched lit windows, fluted columns.
+        var facade = new GameObject("MuseumFacade");
+        facade.transform.SetParent(t, false);
+        facade.transform.position = new Vector3(0f, 0f, 7.25f);
+        Box("FacadeBody", facade.transform, new Vector3(0f, 1.8f, 0f),
+            new Vector3(8.4f, 3.6f, 0.7f), Mat(new Color(0.36f, 0.37f, 0.50f)));
+        Box("FacadeTrim", facade.transform, new Vector3(0f, 3.28f, -0.38f),
+            new Vector3(8.5f, 0.18f, 0.12f), goldTrim);
+        var roofL = Box("RoofL", facade.transform, new Vector3(-2.05f, 3.95f, 0f),
+                        new Vector3(4.6f, 0.22f, 1.6f), Mat(new Color(0.36f, 0.19f, 0.21f)));
+        roofL.transform.rotation = Quaternion.Euler(0f, 0f, 16f);
+        var roofR = Box("RoofR", facade.transform, new Vector3(2.05f, 3.95f, 0f),
+                        new Vector3(4.6f, 0.22f, 1.6f), Mat(new Color(0.36f, 0.19f, 0.21f)));
+        roofR.transform.rotation = Quaternion.Euler(0f, 0f, -16f);
+        Cone("Pediment", facade.transform, new Vector3(0f, 3.35f, -0.42f),
+             1.55f, 0.75f, stoneDark, 4).transform.localScale =
+             new Vector3(1.35f, 1f, 0.28f);
+        var winMat = Mat(new Color(1f, 0.78f, 0.40f), 1.5f);
+        foreach (float wx in new[] { -3.2f, -1.7f, 1.7f, 3.2f })
+        {
+            Box("Window", facade.transform, new Vector3(wx, 1.95f, -0.38f),
+                new Vector3(0.62f, 1.2f, 0.08f), winMat);
+            Cyl("WindowArch", facade.transform, new Vector3(wx, 2.55f, -0.38f),
+                0.62f, 0.08f, winMat, new Vector3(90f, 0f, 0f));
+            Box("WindowSill", facade.transform, new Vector3(wx, 1.3f, -0.42f),
+                new Vector3(0.8f, 0.1f, 0.16f), stoneDark);
+        }
+        foreach (float cx in new[] { -2.45f, 2.45f })
+            BuildPillarVisual(t, new Vector2(cx, 6.0f), 2.75f, decorative: true);
 
-        // Lanterns along both sides (4 real point lights, rest emissive).
-        float[] lz = { -4.6f, -1.6f, 1.4f, 4.4f };
+        // Archway in the back-left, built from posts + lintel + arch trim.
+        var arch = new GameObject("Archway");
+        arch.transform.SetParent(t, false);
+        arch.transform.position = new Vector3(-2.35f, 0f, 6.05f);
+        foreach (float ax in new[] { -0.62f, 0.62f })
+        {
+            Box("ArchPost", arch.transform, new Vector3(ax, 1.05f, 0f),
+                new Vector3(0.42f, 2.1f, 0.42f), stone);
+            Box("ArchPostCap", arch.transform, new Vector3(ax, 2.18f, 0f),
+                new Vector3(0.56f, 0.16f, 0.56f), stoneDark);
+        }
+        Box("ArchLintel", arch.transform, new Vector3(0f, 2.42f, 0f),
+            new Vector3(1.85f, 0.34f, 0.5f), stone);
+        for (int i = 0; i <= 8; i++)
+        {
+            float a = i * Mathf.PI / 8f;
+            Box("ArchTrim", arch.transform,
+                new Vector3(Mathf.Cos(a) * 0.62f, 1.62f + Mathf.Sin(a) * 0.62f, -0.24f),
+                new Vector3(0.2f, 0.2f, 0.1f), goldTrim,
+                new Vector3(0f, 0f, a * Mathf.Rad2Deg));
+        }
+
+        // Statues flanking the gem end; cypresses in corners.
+        BuildStatue(t, new Vector2(-2.62f, 5.35f));
+        BuildStatue(t, new Vector2(2.62f, 5.35f));
+        BuildTree(t, new Vector2(-2.78f, -5.55f));
+        BuildTree(t, new Vector2(2.78f, -5.55f));
+        BuildTree(t, new Vector2(-2.82f, 3.4f));
+        BuildTree(t, new Vector2(2.82f, 3.4f));
+
+        // Lanterns MOUNTED on the inner side walls (bracket into the wall).
+        float[] lz = { -4.4f, -1.5f, 1.4f, 4.3f };
         for (int i = 0; i < lz.Length; i++)
         {
-            BuildLantern(t, new Vector2(-3.45f, lz[i]), i % 2 == 0);
-            BuildLantern(t, new Vector2(3.45f, lz[i]), i % 2 == 1);
+            BuildWallLantern(t, -1f, lz[i], i % 2 == 0);
+            BuildWallLantern(t, 1f, lz[i], i % 2 == 1);
         }
-        // Potted trees in corners / along walls.
-        BuildTree(t, new Vector2(-3.1f, -5.7f));
-        BuildTree(t, new Vector2(3.1f, -5.7f));
-        BuildTree(t, new Vector2(-3.15f, 3.1f));
-        BuildTree(t, new Vector2(3.15f, 3.1f));
-        // Bushes.
-        var bush = Mat(new Color(0.16f, 0.34f, 0.20f));
-        foreach (var bp in new[] { new Vector2(-3.2f, -3f), new Vector2(3.2f, -3f),
-                                   new Vector2(-3.2f, 0.9f), new Vector2(3.2f, 0.9f) })
-            Sph("Bush", t, W(bp, 0.32f), new Vector3(0.85f, 0.62f, 0.85f), bush);
+    }
+
+    void BuildWall(Transform parent, Vector3 centre, float length, bool alongZ)
+    {
+        var wallMat = Mat(new Color(0.40f, 0.41f, 0.53f));
+        var capMat = Mat(new Color(0.30f, 0.31f, 0.43f));
+        var g = new GameObject("Wall");
+        g.transform.SetParent(parent, false);
+        g.transform.position = centre;
+        var size = alongZ ? new Vector3(0.42f, 1.15f, length)
+                          : new Vector3(length, 1.15f, 0.42f);
+        Box("WallBody", g.transform, new Vector3(0f, 0.575f, 0f), size, wallMat);
+        var capSize = alongZ ? new Vector3(0.58f, 0.15f, length)
+                             : new Vector3(length, 0.15f, 0.58f);
+        Box("WallCap", g.transform, new Vector3(0f, 1.22f, 0f), capSize, capMat);
+        // Brick course lines.
+        for (int i = 1; i <= 3; i++)
+        {
+            var cs = alongZ ? new Vector3(0.44f, 0.045f, length)
+                            : new Vector3(length, 0.045f, 0.44f);
+            Box("BrickCourse", g.transform, new Vector3(0f, i * 0.29f, 0f), cs, capMat);
+        }
+        int posts = Mathf.Max(2, Mathf.RoundToInt(length / 3.1f) + 1);
+        for (int i = 0; i < posts; i++)
+        {
+            float off = -length / 2f + length * i / (posts - 1);
+            var pp = alongZ ? new Vector3(0f, 0f, off) : new Vector3(off, 0f, 0f);
+            Box("WallPost", g.transform, pp + new Vector3(0f, 0.78f, 0f),
+                new Vector3(0.6f, 1.56f, 0.6f), capMat);
+            Cone("PostCap", g.transform, pp + new Vector3(0f, 1.56f, 0f),
+                 0.46f, 0.34f, wallMat, 4).transform.rotation =
+                 Quaternion.Euler(0f, 45f, 0f);
+        }
+    }
+
+    void BuildGate(Transform parent, Vector2 pos)
+    {
+        var stone = Mat(new Color(0.46f, 0.47f, 0.58f));
+        var iron = Mat(new Color(0.13f, 0.13f, 0.18f));
+        var g = new GameObject("IronGate");
+        g.transform.SetParent(parent, false);
+        g.transform.position = W(pos);
+        foreach (float px in new[] { -1.02f, 1.02f })
+        {
+            Box("GatePost", g.transform, new Vector3(px, 0.95f, 0f),
+                new Vector3(0.46f, 1.9f, 0.46f), stone);
+            Box("GatePostCap", g.transform, new Vector3(px, 1.98f, 0f),
+                new Vector3(0.6f, 0.16f, 0.6f), Mat(new Color(0.32f, 0.33f, 0.45f)));
+            Cone("GateFinial", g.transform, new Vector3(px, 2.06f, 0f),
+                 0.3f, 0.34f, stone, 4).transform.rotation = Quaternion.Euler(0f, 45f, 0f);
+        }
+        // Two leaves: vertical bars with spike tips, rails, scroll circles.
+        for (int leaf = -1; leaf <= 1; leaf += 2)
+        {
+            float x0 = leaf < 0 ? -0.79f : 0.04f;
+            for (int i = 0; i < 6; i++)
+            {
+                float x = x0 + i * 0.15f;
+                float h = 1.45f + 0.28f * Mathf.Sin(i / 5f * Mathf.PI * 0.5f +
+                        (leaf < 0 ? 0f : Mathf.PI * 0.5f));
+                Cyl("GateBar", g.transform, new Vector3(x, h / 2f + 0.12f, 0f),
+                    0.045f, h, iron);
+                Cone("GateSpike", g.transform, new Vector3(x, h + 0.12f, 0f),
+                     0.055f, 0.2f, iron, 6);
+            }
+            foreach (float ry in new[] { 0.35f, 1.05f })
+                Box("GateRail", g.transform,
+                    new Vector3(x0 + 0.375f, ry, 0f),
+                    new Vector3(0.82f, 0.07f, 0.06f), iron);
+            // Scroll ring.
+            for (int i = 0; i < 10; i++)
+            {
+                float a = i * Mathf.PI * 2f / 10f;
+                Sph("GateScroll", g.transform,
+                    new Vector3(x0 + 0.375f + Mathf.Cos(a) * 0.17f,
+                                0.72f + Mathf.Sin(a) * 0.17f, 0f),
+                    Vector3.one * 0.055f, iron);
+            }
+        }
+        Box("GateLock", g.transform, new Vector3(0f, 0.95f, -0.05f),
+            new Vector3(0.2f, 0.28f, 0.1f), Mat(new Color(0.72f, 0.55f, 0.22f), 0.3f));
     }
 
     void BuildStatue(Transform parent, Vector2 pos)
     {
-        if (Billboard("Statue", parent, pos,
-                      LoadSprite3D("user_statue"), 2.05f) != null) return;
-        var stone = Mat(new Color(0.55f, 0.56f, 0.64f));
+        var stone = Mat(new Color(0.56f, 0.57f, 0.65f));
+        var stoneDark = Mat(new Color(0.44f, 0.45f, 0.55f));
         var g = new GameObject("Statue");
         g.transform.SetParent(parent, false);
         g.transform.position = W(pos);
-        Box("Pedestal", g.transform, new Vector3(0f, 0.35f, 0f),
-            new Vector3(0.62f, 0.7f, 0.62f), stone);
-        Caps("Body", g.transform, new Vector3(0f, 1.25f, 0f), 0.44f, 1.15f, stone);
-        Sph("Head", g.transform, new Vector3(0f, 1.98f, 0f),
-            Vector3.one * 0.34f, stone);
-        Cone("Robe", g.transform, new Vector3(0f, 0.68f, 0f), 0.34f, 0.75f, stone);
+        g.transform.rotation = Quaternion.Euler(0f, 180f, 0f); // face camera
+        Box("StatueBase", g.transform, new Vector3(0f, 0.09f, 0f),
+            new Vector3(0.78f, 0.18f, 0.78f), stoneDark);
+        Box("StatuePedestal", g.transform, new Vector3(0f, 0.48f, 0f),
+            new Vector3(0.58f, 0.6f, 0.58f), stone);
+        Box("StatuePlinth", g.transform, new Vector3(0f, 0.83f, 0f),
+            new Vector3(0.7f, 0.12f, 0.7f), stoneDark);
+        // Robed figure: stacked robe cones, torso, sash, arms, head + bun.
+        Cone("RobeLow", g.transform, new Vector3(0f, 0.88f, 0f), 0.34f, 0.62f, stone, 12);
+        Cone("RobeHigh", g.transform, new Vector3(0f, 1.38f, 0f), 0.26f, 0.55f, stone, 12);
+        Caps("Torso", g.transform, new Vector3(0f, 1.92f, 0f), 0.42f, 0.62f, stone);
+        var sash = Box("Sash", g.transform, new Vector3(0f, 1.95f, 0.2f),
+                       new Vector3(0.44f, 0.14f, 0.08f), stoneDark);
+        sash.transform.rotation = Quaternion.Euler(0f, 0f, 32f);
+        Tube("ArmL", g.transform, new Vector3(-0.24f, 2.12f, 0.05f),
+             new Vector3(-0.1f, 1.78f, 0.28f), 0.075f, stone);
+        Tube("ArmR", g.transform, new Vector3(0.24f, 2.12f, 0.05f),
+             new Vector3(0.1f, 1.78f, 0.28f), 0.075f, stone);
+        Cyl("Scroll", g.transform, new Vector3(0f, 1.8f, 0.3f),
+            0.11f, 0.34f, stoneDark, new Vector3(0f, 0f, 90f));
+        Sph("Head", g.transform, new Vector3(0f, 2.42f, 0f),
+            new Vector3(0.32f, 0.38f, 0.34f), stone);
+        Sph("HairBun", g.transform, new Vector3(0f, 2.6f, -0.1f),
+            Vector3.one * 0.2f, stoneDark);
+        Cyl("Neck", g.transform, new Vector3(0f, 2.24f, 0f), 0.16f, 0.16f, stone);
     }
 
-    void BuildLantern(Transform parent, Vector2 pos, bool realLight)
+    // Lantern mounted on a side wall: wall plate + bracket arm into the
+    // courtyard, framed glass box, pyramid cap, warm point light.
+    void BuildWallLantern(Transform parent, float side, float z, bool realLight)
     {
-        if (Billboard("Lantern", parent, pos,
-                      LoadSprite3D("user_lantern"), 1.55f) != null)
-        {
-            if (realLight)
-            {
-                var lgo2 = new GameObject("LanternLight");
-                lgo2.transform.SetParent(parent, false);
-                lgo2.transform.position = W(pos, 1.25f);
-                var l2 = lgo2.AddComponent<Light>();
-                l2.type = LightType.Point;
-                l2.color = new Color(1f, 0.72f, 0.38f);
-                l2.intensity = 0.85f; l2.range = 4.2f;
-                l2.shadows = LightShadows.None;
-                lanternLights.Add(l2);
-            }
-            return;
-        }
-        var iron = Mat(new Color(0.16f, 0.15f, 0.20f));
-        var glass = Mat(new Color(1f, 0.76f, 0.38f), 1.8f);
-        var g = new GameObject("Lantern");
+        var iron = Mat(new Color(0.15f, 0.14f, 0.19f));
+        var glass = Mat(new Color(1f, 0.76f, 0.38f), 1.9f);
+        var g = new GameObject("WallLantern");
         g.transform.SetParent(parent, false);
-        g.transform.position = W(pos);
-        Cyl("Post", g.transform, new Vector3(0f, 0.55f, 0f), 0.09f, 1.1f, iron);
-        Box("Glass", g.transform, new Vector3(0f, 1.28f, 0f),
-            new Vector3(0.30f, 0.38f, 0.30f), glass);
-        Cone("Cap", g.transform, new Vector3(0f, 1.47f, 0f), 0.30f, 0.26f, iron, 4);
+        float wallX = side * 3.41f;                 // inner wall face
+        float lampX = side * 3.02f;
+        Box("WallPlate", g.transform, new Vector3(wallX, 1.62f, z),
+            new Vector3(0.08f, 0.62f, 0.3f), iron);
+        Tube("Bracket", g.transform, new Vector3(wallX, 1.92f, z),
+             new Vector3(lampX, 1.92f, z), 0.035f, iron);
+        Tube("Brace", g.transform, new Vector3(wallX, 1.5f, z),
+             new Vector3(lampX, 1.88f, z), 0.025f, iron);
+        Cyl("Hanger", g.transform, new Vector3(lampX, 1.86f, z), 0.04f, 0.14f, iron);
+        Cone("LampCap", g.transform, new Vector3(lampX, 1.66f, z),
+             0.3f, 0.24f, iron, 4).transform.rotation = Quaternion.Euler(0f, 45f, 0f);
+        Box("LampGlass", g.transform, new Vector3(lampX, 1.42f, z),
+            new Vector3(0.34f, 0.46f, 0.34f), glass);
+        foreach (float dx in new[] { -0.17f, 0.17f })
+        foreach (float dz in new[] { -0.17f, 0.17f })
+            Box("LampFrame", g.transform, new Vector3(lampX + dx, 1.42f, z + dz),
+                new Vector3(0.05f, 0.5f, 0.05f), iron);
+        Box("LampBase", g.transform, new Vector3(lampX, 1.16f, z),
+            new Vector3(0.4f, 0.07f, 0.4f), iron);
         if (realLight)
         {
             var lgo = new GameObject("LanternLight");
             lgo.transform.SetParent(g.transform, false);
-            lgo.transform.localPosition = new Vector3(0f, 1.35f, 0f);
+            lgo.transform.localPosition = new Vector3(lampX, 1.45f, z);
             var l = lgo.AddComponent<Light>();
             l.type = LightType.Point;
             l.color = new Color(1f, 0.72f, 0.38f);
-            l.intensity = 0.85f;
-            l.range = 4.2f;
+            l.intensity = 0.8f;
+            l.range = 4.0f;
             l.shadows = LightShadows.None;
             lanternLights.Add(l);
         }
@@ -467,68 +527,90 @@ public class Game3D : MonoBehaviour
 
     void BuildTree(Transform parent, Vector2 pos)
     {
-        if (Billboard("Cypress", parent, pos,
-                      LoadSprite3D("user_tree"), 1.9f) != null) return;
-        var g = new GameObject("Tree");
+        var g = new GameObject("Cypress");
         g.transform.SetParent(parent, false);
         g.transform.position = W(pos);
-        Cyl("Pot", g.transform, new Vector3(0f, 0.26f, 0f), 0.62f, 0.52f,
-            Mat(new Color(0.55f, 0.32f, 0.20f)));
-        Cone("Foliage", g.transform, new Vector3(0f, 0.45f, 0f), 0.46f, 1.55f,
-             Mat(new Color(0.15f, 0.36f, 0.19f)), 10);
-        Sph("FoliageBall", g.transform, new Vector3(0f, 1.15f, 0f),
-            new Vector3(0.72f, 0.95f, 0.72f), Mat(new Color(0.18f, 0.40f, 0.21f)));
+        var pot = Mat(new Color(0.56f, 0.32f, 0.20f));
+        Cyl("PotRim", g.transform, new Vector3(0f, 0.5f, 0f), 0.66f, 0.14f, pot);
+        Cone("PotBody", g.transform, new Vector3(0f, 0.52f, 0f), 0.3f, 0.5f, pot, 12)
+            .transform.rotation = Quaternion.Euler(180f, 0f, 0f);
+        Cyl("Soil", g.transform, new Vector3(0f, 0.55f, 0f), 0.56f, 0.06f,
+            Mat(new Color(0.16f, 0.12f, 0.09f)));
+        Cyl("Trunk", g.transform, new Vector3(0f, 0.68f, 0f), 0.1f, 0.3f,
+            Mat(new Color(0.32f, 0.22f, 0.14f)));
+        // Layered cypress foliage: stacked cones, widest at the bottom.
+        var greens = new[]
+        {
+            Mat(new Color(0.14f, 0.33f, 0.17f)),
+            Mat(new Color(0.17f, 0.38f, 0.19f)),
+            Mat(new Color(0.20f, 0.43f, 0.21f))
+        };
+        Cone("Foliage1", g.transform, new Vector3(0f, 0.72f, 0f), 0.42f, 0.95f, greens[0], 10);
+        Cone("Foliage2", g.transform, new Vector3(0f, 1.28f, 0f), 0.34f, 0.9f, greens[1], 10);
+        Cone("Foliage3", g.transform, new Vector3(0f, 1.82f, 0f), 0.24f, 0.85f, greens[2], 10);
+        Cone("FoliageTip", g.transform, new Vector3(0f, 2.32f, 0f), 0.13f, 0.55f, greens[2], 8);
     }
 
-    // Tall round pillar: square base (width = collision diameter),
-    // cylinder shaft, capital. Decorative ones are taller.
+    // Fluted pillar, real 3D: stepped square base (width = collision
+    // diameter, so collision/shadow match the visible base), torus-like
+    // rings, shaft with 12 flute ribs, echinus + abacus capital, gold trim.
     void BuildPillarVisual(Transform parent, Vector2 pos, float height,
                            bool decorative = false)
     {
-        if (!decorative)
-        {
-            float baseW2 = level.pillarRadius * 2f;
-            if (Billboard("Pillar", parent, pos, LoadSprite3D("gen_pillar"),
-                          height + 0.55f, baseW2) != null) return;
-        }
-        var stone = Mat(new Color(0.62f, 0.62f, 0.70f));
-        var stoneDark = Mat(new Color(0.50f, 0.50f, 0.60f));
+        var stone = Mat(new Color(0.63f, 0.63f, 0.71f));
+        var stoneDark = Mat(new Color(0.48f, 0.49f, 0.60f));
+        var goldM = Mat(new Color(0.78f, 0.60f, 0.26f), 0.25f);
         var g = new GameObject(decorative ? "FacadeColumn" : "Pillar");
         g.transform.SetParent(parent, false);
         g.transform.position = W(pos);
         float baseW = decorative ? 0.8f : level.pillarRadius * 2f;
-        Box("Base", g.transform, new Vector3(0f, 0.14f, 0f),
-            new Vector3(baseW, 0.28f, baseW), stoneDark);
-        Cyl("BaseRing", g.transform, new Vector3(0f, 0.34f, 0f),
-            baseW * 0.88f, 0.12f, stone);
-        Cyl("Shaft", g.transform, new Vector3(0f, 0.4f + height / 2f, 0f),
-            baseW * 0.72f, height, stone);
-        Cyl("CapitalRing", g.transform, new Vector3(0f, 0.46f + height, 0f),
-            baseW * 0.9f, 0.12f, stone);
-        Box("Capital", g.transform, new Vector3(0f, 0.62f + height, 0f),
-            new Vector3(baseW, 0.22f, baseW), stoneDark);
+        Box("BaseStep", g.transform, new Vector3(0f, 0.07f, 0f),
+            new Vector3(baseW, 0.14f, baseW), stoneDark);
+        Box("BaseBlock", g.transform, new Vector3(0f, 0.25f, 0f),
+            new Vector3(baseW * 0.86f, 0.24f, baseW * 0.86f), stone);
+        Box("BaseTrim", g.transform, new Vector3(0f, 0.39f, 0f),
+            new Vector3(baseW * 0.9f, 0.05f, baseW * 0.9f), goldM);
+        Cyl("BaseRing", g.transform, new Vector3(0f, 0.47f, 0f),
+            baseW * 0.8f, 0.12f, stoneDark);
+        float shaftBottom = 0.53f;
+        float shaftTop = shaftBottom + height;
+        Cyl("Shaft", g.transform,
+            new Vector3(0f, (shaftBottom + shaftTop) / 2f, 0f),
+            baseW * 0.62f, height, stone);
+        // Flutes: thin ribs around the shaft.
+        for (int i = 0; i < 12; i++)
+        {
+            float a = i * Mathf.PI * 2f / 12f;
+            float rr = baseW * 0.315f;
+            Cyl("Flute", g.transform,
+                new Vector3(Mathf.Cos(a) * rr, (shaftBottom + shaftTop) / 2f,
+                            Mathf.Sin(a) * rr),
+                baseW * 0.075f, height, stoneDark);
+        }
+        Cyl("NeckRing", g.transform, new Vector3(0f, shaftTop + 0.05f, 0f),
+            baseW * 0.78f, 0.1f, goldM);
+        Cone("Echinus", g.transform, new Vector3(0f, shaftTop + 0.1f, 0f),
+             baseW * 0.46f, 0.22f, stone, 16);
+        Box("Abacus", g.transform, new Vector3(0f, shaftTop + 0.4f, 0f),
+            new Vector3(baseW, 0.18f, baseW), stoneDark);
     }
 
     void BuildPillarsAndShadows()
     {
         foreach (var p in level.pillars)
-            BuildPillarVisual(root.transform, p, 1.9f);
+            BuildPillarVisual(root.transform, p, 1.85f);
 
-        // Shadow quads: purple edge (slightly expanded) under near-black core.
-        var edgeMat = new Material(Shader.Find("Sprites/Default"));
-        edgeMat.color = new Color(0.78f, 0.28f, 1f, 1f);
-        var coreMat = new Material(Shader.Find("Sprites/Default"));
-        coreMat.color = new Color(0.01f, 0.0f, 0.04f, 0.97f);
+        // One soft-edged shadow mesh per pillar (vertex-colour gradient:
+        // translucent purple at the exact safe boundary, near-black core
+        // inset). The outer boundary IS the safe polygon - softness is
+        // drawn inside it, so visible shadow and safe area match exactly.
+        var shadowMat = new Material(Shader.Find("Sprites/Default"));
+        shadowMat.color = Color.white;
         for (int i = 0; i < level.pillars.Length; i++)
-        {
-            shadowEdgeMeshes.Add(FlatQuad("ShadowEdge", edgeMat, 0.015f));
-            shadowMeshes.Add(FlatQuad("Shadow", coreMat, 0.03f));
-        }
-        // Subtle safe discs (start / gem), same radius as the safe test.
-        var safeMat = new Material(Shader.Find("Sprites/Default"));
-        safeMat.color = new Color(0.15f, 0.85f, 0.75f, 0.20f);
-        FlatDisc("StartSafe", level.startPos, level.safeRadius, safeMat, 0.012f);
-        FlatDisc("GemSafe", level.gemPos, level.safeRadius, safeMat, 0.012f);
+            shadowMeshes.Add(FlatQuad("Shadow", shadowMat, 0.03f));
+        // Safe discs centred exactly under start and gem/platform, soft edge.
+        FlatDisc("StartSafe", level.startPos, level.safeRadius, 0.018f);
+        FlatDisc("GemSafe", level.gemPos, level.safeRadius, 0.018f);
     }
 
     Mesh FlatQuad(string name, Material mat, float y)
@@ -538,64 +620,96 @@ public class Game3D : MonoBehaviour
         go.transform.position = new Vector3(0f, y, 0f);
         var mesh = new Mesh();
         go.AddComponent<MeshFilter>().mesh = mesh;
-        go.AddComponent<MeshRenderer>().material = mat;
+        var mr = go.AddComponent<MeshRenderer>();
+        mr.material = mat;
+        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        mr.receiveShadow = false;
         return mesh;
     }
 
-    void FlatDisc(string name, Vector2 centre, float radius, Material mat, float y)
+    // Soft radial disc: teal centre fading to transparent edge + gold rim.
+    void FlatDisc(string name, Vector2 centre, float radius, float y)
     {
         var go = new GameObject(name);
         go.transform.SetParent(root.transform, false);
-        const int seg = 28;
-        var verts = new Vector3[seg + 1];
+        const int seg = 36;
+        var verts = new Vector3[seg * 2 + 1];
+        var cols = new Color[seg * 2 + 1];
         verts[0] = W(centre, y);
+        cols[0] = new Color(0.15f, 0.85f, 0.75f, 0.30f);
         for (int i = 0; i < seg; i++)
         {
             float a = i * Mathf.PI * 2f / seg;
-            verts[i + 1] = W(centre + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * radius, y);
+            var dir = new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+            verts[1 + i] = W(centre + dir * radius * 0.82f, y);
+            cols[1 + i] = new Color(0.15f, 0.85f, 0.75f, 0.22f);
+            verts[1 + seg + i] = W(centre + dir * radius, y);
+            cols[1 + seg + i] = new Color(0.95f, 0.78f, 0.35f, 0.55f);
         }
-        var tris = new int[seg * 3];
+        var tris = new List<int>();
         for (int i = 0; i < seg; i++)
         {
-            tris[i * 3] = 0; tris[i * 3 + 1] = 1 + i; tris[i * 3 + 2] = 1 + (i + 1) % seg;
+            int n = (i + 1) % seg;
+            tris.Add(0); tris.Add(1 + i); tris.Add(1 + n);
+            tris.Add(1 + i); tris.Add(1 + seg + i); tris.Add(1 + seg + n);
+            tris.Add(1 + i); tris.Add(1 + seg + n); tris.Add(1 + n);
         }
-        var mesh = new Mesh { vertices = verts, triangles = tris };
+        var mesh = new Mesh { vertices = verts, triangles = tris.ToArray(), colors = cols };
         mesh.RecalculateBounds();
         go.AddComponent<MeshFilter>().mesh = mesh;
-        go.AddComponent<MeshRenderer>().material = mat;
+        var mr = go.AddComponent<MeshRenderer>();
+        mr.material = new Material(Shader.Find("Sprites/Default"));
+        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        mr.receiveShadow = false;
     }
 
-    static void SetQuad(Mesh mesh, Vector2[] poly, float expand)
+    // Soft-edged shadow quad: outer ring = exact safe polygon (translucent
+    // purple), inner quad inset toward centroid (near-black, opaque).
+    static void SetSoftQuad(Mesh mesh, Vector2[] poly)
     {
         Vector2 c = Vector2.zero;
         foreach (var p in poly) c += p;
         c /= poly.Length;
-        var verts = new Vector3[poly.Length];
-        for (int i = 0; i < poly.Length; i++)
+        var verts = new Vector3[8];
+        var cols = new Color[8];
+        for (int i = 0; i < 4; i++)
         {
-            Vector2 p = poly[i];
-            if (expand > 0f)
-            {
-                Vector2 d = p - c;
-                p += d.normalized * expand;
-            }
-            verts[i] = new Vector3(p.x, 0f, p.y);
+            verts[i] = new Vector3(poly[i].x, 0f, poly[i].y);
+            cols[i] = new Color(0.45f, 0.16f, 0.85f, 0.55f);
+            Vector2 inset = poly[i] + (c - poly[i]).normalized * 0.16f;
+            verts[4 + i] = new Vector3(inset.x, 0f, inset.y);
+            cols[4 + i] = new Color(0.01f, 0.0f, 0.05f, 0.97f);
         }
+        var tris = new List<int>();
+        for (int i = 0; i < 4; i++)
+        {
+            int n = (i + 1) % 4;
+            tris.Add(i); tris.Add(n); tris.Add(4 + n);
+            tris.Add(i); tris.Add(4 + n); tris.Add(4 + i);
+        }
+        tris.Add(4); tris.Add(5); tris.Add(6);
+        tris.Add(4); tris.Add(6); tris.Add(7);
         mesh.Clear();
         mesh.vertices = verts;
-        mesh.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+        mesh.triangles = tris.ToArray();
+        mesh.colors = cols;
         mesh.RecalculateBounds();
     }
 
     void UpdateShadows()
     {
         shadowPolys = new Vector2[level.pillars.Length][];
+        var dir = ShadowMath.Direction(moonAngle);
         for (int i = 0; i < level.pillars.Length; i++)
         {
+            // Shadow starts at the back edge of the pillar base footprint
+            // and extends shadowLength past the pillar centre, so it
+            // visibly starts at the base and joins neighbouring shadows.
             shadowPolys[i] = ShadowMath.PillarShadowPolygon(
-                level.pillars[i], level.pillarRadius, moonAngle, level.shadowLength);
-            SetQuad(shadowEdgeMeshes[i], shadowPolys[i], 0.085f);
-            SetQuad(shadowMeshes[i], shadowPolys[i], 0f);
+                level.pillars[i] - dir * level.pillarRadius,
+                level.pillarRadius, moonAngle,
+                level.shadowLength + level.pillarRadius);
+            SetSoftQuad(shadowMeshes[i], shadowPolys[i]);
         }
         UpdateMoonLight();
         UpdateMoonIcon();
@@ -604,73 +718,63 @@ public class Game3D : MonoBehaviour
     void BuildGemPlatform()
     {
         var t = root.transform;
-        var platform = Billboard("RopedPlatform", t, level.gemPos,
-                                 LoadSprite3D("gen_platform"), 1.55f, 2.7f);
-        if (platform != null)
-        {
-            var gemSprite = LoadSprite3D("user_gem", 0.5f);
-            if (gemSprite != null)
-            {
-                gemSpriteT = Billboard("GemSprite", t, level.gemPos,
-                                       gemSprite, 0.95f);
-                gemSpriteBaseY = 1.35f;
-                gemSpriteT.position = W(level.gemPos, gemSpriteBaseY);
-            }
-            var gl2 = new GameObject("GemLight");
-            gl2.transform.SetParent(t, false);
-            gl2.transform.position = W(level.gemPos, 1.6f);
-            var light2 = gl2.AddComponent<Light>();
-            light2.type = LightType.Point;
-            light2.color = new Color(0.2f, 0.95f, 0.85f);
-            light2.intensity = 1.1f; light2.range = 4.5f;
-            light2.shadows = LightShadows.None;
-            return;
-        }
         var stone = Mat(new Color(0.45f, 0.46f, 0.58f));
-        var dark = Mat(new Color(0.22f, 0.24f, 0.38f));
+        var stoneDark = Mat(new Color(0.32f, 0.33f, 0.46f));
+        var dark = Mat(new Color(0.20f, 0.22f, 0.38f));
         var goldM = Mat(new Color(0.85f, 0.65f, 0.25f), 0.35f);
         var g = new GameObject("GemPlatform");
         g.transform.SetParent(t, false);
-        g.transform.position = W(level.gemPos);
-        Box("Step1", g.transform, new Vector3(0f, 0.09f, 0f),
-            new Vector3(2.3f, 0.18f, 2.3f), stone);
-        Box("Step2", g.transform, new Vector3(0f, 0.26f, 0f),
-            new Vector3(1.8f, 0.18f, 1.8f), stone);
-        Box("Pedestal", g.transform, new Vector3(0f, 0.72f, 0f),
-            new Vector3(0.72f, 0.78f, 0.72f), dark);
-        Box("PedestalTrim", g.transform, new Vector3(0f, 1.13f, 0f),
-            new Vector3(0.86f, 0.10f, 0.86f), goldM);
-        // Roped barrier: 4 gold posts + sagging red ropes (two segments each).
+        g.transform.position = W(level.gemPos);   // centred on the safe circle
+        Box("Step1", g.transform, new Vector3(0f, 0.08f, 0f),
+            new Vector3(1.55f, 0.16f, 1.55f), stoneDark);
+        Box("Step2", g.transform, new Vector3(0f, 0.23f, 0f),
+            new Vector3(1.28f, 0.15f, 1.28f), stone);
+        Box("StepTrim", g.transform, new Vector3(0f, 0.32f, 0f),
+            new Vector3(1.34f, 0.05f, 1.34f), goldM);
+        // Pedestal the gem sits on.
+        Box("PedestalBase", g.transform, new Vector3(0f, 0.42f, 0f),
+            new Vector3(0.72f, 0.16f, 0.72f), stoneDark);
+        Box("Pedestal", g.transform, new Vector3(0f, 0.78f, 0f),
+            new Vector3(0.56f, 0.58f, 0.56f), dark);
+        Box("PedestalPanel", g.transform, new Vector3(0f, 0.78f, -0.29f),
+            new Vector3(0.36f, 0.4f, 0.04f), goldM);
+        Box("PedestalCap", g.transform, new Vector3(0f, 1.12f, 0f),
+            new Vector3(0.72f, 0.12f, 0.72f), goldM);
+        Cyl("GemCup", g.transform, new Vector3(0f, 1.22f, 0f), 0.42f, 0.1f, stoneDark);
+        // Roped barrier around the platform.
         var ropeMat = Mat(new Color(0.62f, 0.12f, 0.18f));
         var posts = new[]
         {
-            new Vector3(-1.05f, 0f, -1.05f), new Vector3(1.05f, 0f, -1.05f),
-            new Vector3(1.05f, 0f, 1.05f), new Vector3(-1.05f, 0f, 1.05f)
+            new Vector3(-0.68f, 0f, -0.68f), new Vector3(0.68f, 0f, -0.68f),
+            new Vector3(0.68f, 0f, 0.68f), new Vector3(-0.68f, 0f, 0.68f)
         };
         foreach (var p in posts)
         {
-            Cyl("RopePost", g.transform, p + new Vector3(0f, 0.42f, 0f),
-                0.09f, 0.84f, goldM);
-            Sph("RopeBall", g.transform, p + new Vector3(0f, 0.90f, 0f),
-                Vector3.one * 0.17f, goldM);
+            Cyl("RopePost", g.transform, p + new Vector3(0f, 0.55f, 0f),
+                0.08f, 0.78f, goldM);
+            Sph("RopeBall", g.transform, p + new Vector3(0f, 0.99f, 0f),
+                Vector3.one * 0.15f, goldM);
+            Cyl("RopeFoot", g.transform, p + new Vector3(0f, 0.34f, 0f),
+                0.2f, 0.06f, goldM);
         }
         for (int i = 0; i < 4; i++)
         {
-            var a = posts[i] + new Vector3(0f, 0.82f, 0f);
-            var b = posts[(i + 1) % 4] + new Vector3(0f, 0.82f, 0f);
-            var mid = (a + b) / 2f - new Vector3(0f, 0.16f, 0f);
-            Tube("Rope", g.transform, a, mid, 0.035f, ropeMat);
-            Tube("Rope", g.transform, mid, b, 0.035f, ropeMat);
+            var a = posts[i] + new Vector3(0f, 0.92f, 0f);
+            var b = posts[(i + 1) % 4] + new Vector3(0f, 0.92f, 0f);
+            var mid = (a + b) / 2f - new Vector3(0f, 0.15f, 0f);
+            Tube("Rope", g.transform, a, mid, 0.032f, ropeMat);
+            Tube("Rope", g.transform, mid, b, 0.032f, ropeMat);
         }
-        // Gem: faceted bipyramid, emissive teal, separate object on pedestal.
+        // Gem: faceted bipyramid, emissive teal, separate object hovering
+        // just above the pedestal cup.
         gemObj = new GameObject("Gem").transform;
         gemObj.SetParent(g.transform, false);
         gemObj.localPosition = new Vector3(0f, 1.62f, 0f);
         var verts = new[]
         {
-            new Vector3(0f, 0.42f, 0f), new Vector3(0f, -0.55f, 0f),
-            new Vector3(0.42f, 0.05f, 0f), new Vector3(0f, 0.05f, 0.42f),
-            new Vector3(-0.42f, 0.05f, 0f), new Vector3(0f, 0.05f, -0.42f)
+            new Vector3(0f, 0.4f, 0f), new Vector3(0f, -0.52f, 0f),
+            new Vector3(0.4f, 0.04f, 0f), new Vector3(0f, 0.04f, 0.4f),
+            new Vector3(-0.4f, 0.04f, 0f), new Vector3(0f, 0.04f, -0.4f)
         };
         var tris = new List<int>();
         for (int i = 0; i < 4; i++)
@@ -683,10 +787,10 @@ public class Game3D : MonoBehaviour
         gemMesh.RecalculateNormals();
         gemObj.gameObject.AddComponent<MeshFilter>().mesh = gemMesh;
         gemObj.gameObject.AddComponent<MeshRenderer>().material =
-            Mat(new Color(0.15f, 0.95f, 0.85f), 1.1f);
+            Mat(new Color(0.15f, 0.95f, 0.85f), 1.15f);
         var gl = new GameObject("GemLight");
         gl.transform.SetParent(g.transform, false);
-        gl.transform.localPosition = new Vector3(0f, 1.7f, 0f);
+        gl.transform.localPosition = new Vector3(0f, 1.75f, 0f);
         var light = gl.AddComponent<Light>();
         light.type = LightType.Point;
         light.color = new Color(0.2f, 0.95f, 0.85f);
@@ -695,63 +799,86 @@ public class Game3D : MonoBehaviour
         light.shadows = LightShadows.None;
     }
 
+    // Chibi thief, real 3D: shoes on the ground, legs, cloak + cape,
+    // torso, belt, arms, loot bag, hood with tip, black mask face,
+    // glowing teal eyes, small soft contact shadow disc.
     void BuildThief()
     {
-        thiefIdleSprite = LoadSprite3D("gen_thief");
-        thiefWalkSprite = LoadSprite3D("gen_thief_walk");
-        if (thiefIdleSprite != null)
-        {
-            thiefRoot = new GameObject("Thief3D").transform;
-            thiefRoot.SetParent(root.transform, false);
-            var bb = Billboard("ThiefSprite", thiefRoot, Vector2.zero,
-                               thiefIdleSprite, 1.45f);
-            thiefSpriteR = bb.GetComponent<SpriteRenderer>();
-            thiefBody = bb;
-            Cyl("ContactShadow", thiefRoot, new Vector3(0f, 0.045f, 0f),
-                0.85f, 0.02f, Mat(new Color(0.05f, 0.04f, 0.12f)));
-            return;
-        }
         var purple = Mat(new Color(0.34f, 0.16f, 0.62f));
-        var purpleDark = Mat(new Color(0.24f, 0.11f, 0.45f));
+        var purpleDark = Mat(new Color(0.23f, 0.10f, 0.44f));
         var black = Mat(new Color(0.05f, 0.04f, 0.09f));
-        var eyeMat = Mat(new Color(0.2f, 1f, 0.92f), 2.2f);
+        var eyeMat = Mat(new Color(0.2f, 1f, 0.92f), 2.4f);
         var tan = Mat(new Color(0.72f, 0.52f, 0.28f));
+        var goldM = Mat(new Color(0.95f, 0.78f, 0.30f), 0.4f);
 
         thiefRoot = new GameObject("Thief3D").transform;
         thiefRoot.SetParent(root.transform, false);
         thiefBody = new GameObject("Body").transform;
         thiefBody.SetParent(thiefRoot, false);
 
-        // Legs (pivot at hip via parent groups).
-        legL = Limb(thiefBody, new Vector3(-0.14f, 0.42f, 0f), purpleDark);
-        legR = Limb(thiefBody, new Vector3(0.14f, 0.42f, 0f), purpleDark);
-        // Cloak body: cone + capsule torso.
-        Cone("Cloak", thiefBody, new Vector3(0f, 0.30f, 0f), 0.40f, 0.85f, purple, 14);
-        Caps("Torso", thiefBody, new Vector3(0f, 0.82f, 0f), 0.58f, 0.85f, purple);
-        Cyl("Belt", thiefBody, new Vector3(0f, 0.66f, 0f), 0.60f, 0.13f, tan);
-        // Arms.
-        armL = Limb(thiefBody, new Vector3(-0.36f, 1.05f, 0f), purple, 0.42f);
-        armR = Limb(thiefBody, new Vector3(0.36f, 1.05f, 0f), purple, 0.42f);
-        // Loot bag in right hand area.
-        Sph("LootBag", armR, new Vector3(0f, -0.55f, 0.06f),
-            new Vector3(0.34f, 0.40f, 0.34f), tan);
-        Sph("BagKnot", armR, new Vector3(0f, -0.33f, 0.06f),
-            Vector3.one * 0.15f, Mat(new Color(0.95f, 0.78f, 0.30f), 0.4f));
-        // Hood: sphere shell + pointed tip + black face + glowing eyes.
-        Sph("Hood", thiefBody, new Vector3(0f, 1.42f, -0.03f),
-            new Vector3(0.72f, 0.78f, 0.72f), purple);
-        hoodTip = Cone("HoodTip", thiefBody, new Vector3(0f, 1.62f, -0.10f),
-                       0.30f, 0.55f, purpleDark, 12).transform;
-        hoodTip.rotation = Quaternion.Euler(-38f, 0f, 0f);
-        Sph("Face", thiefBody, new Vector3(0f, 1.38f, 0.22f),
-            new Vector3(0.54f, 0.58f, 0.42f), black);
-        Sph("EyeL", thiefBody, new Vector3(-0.14f, 1.43f, 0.41f),
-            Vector3.one * 0.17f, eyeMat);
-        Sph("EyeR", thiefBody, new Vector3(0.14f, 1.43f, 0.41f),
-            Vector3.one * 0.17f, eyeMat);
-        // Soft contact disc under thief (thin dark cylinder).
-        Cyl("ContactShadow", thiefRoot, new Vector3(0f, 0.045f, 0f),
-            0.85f, 0.02f, Mat(new Color(0.05f, 0.04f, 0.12f)));
+        legL = Limb(thiefBody, new Vector3(-0.14f, 0.46f, 0f), purpleDark);
+        legR = Limb(thiefBody, new Vector3(0.14f, 0.46f, 0f), purpleDark);
+        // Shoes parented to legs, soles at y=0 when standing.
+        foreach (var leg in new[] { legL, legR })
+            Box("Shoe", leg, new Vector3(0f, -0.42f, 0.07f),
+                new Vector3(0.2f, 0.09f, 0.34f), black);
+        // Cape behind, cloak cone, torso, belt + buckle.
+        var cape = Cone("Cape", thiefBody, new Vector3(0f, 0.34f, -0.24f),
+                        0.42f, 1.05f, purpleDark, 12);
+        cape.transform.localScale = new Vector3(1f, 1f, 0.45f);
+        Cone("Cloak", thiefBody, new Vector3(0f, 0.36f, 0f), 0.4f, 0.8f, purple, 14);
+        Caps("Torso", thiefBody, new Vector3(0f, 0.88f, 0f), 0.56f, 0.8f, purple);
+        Cyl("Belt", thiefBody, new Vector3(0f, 0.7f, 0f), 0.58f, 0.13f, tan);
+        Box("Buckle", thiefBody, new Vector3(0f, 0.7f, 0.29f),
+            new Vector3(0.18f, 0.14f, 0.05f), goldM);
+        armL = Limb(thiefBody, new Vector3(-0.35f, 1.08f, 0f), purple, 0.42f);
+        armR = Limb(thiefBody, new Vector3(0.35f, 1.08f, 0f), purple, 0.42f);
+        foreach (var arm in new[] { armL, armR })
+            Sph("Hand", arm, new Vector3(0f, -0.46f, 0f),
+                Vector3.one * 0.15f, black);
+        Sph("LootBag", armR, new Vector3(0f, -0.62f, 0.08f),
+            new Vector3(0.36f, 0.42f, 0.36f), tan);
+        Sph("BagKnot", armR, new Vector3(0f, -0.4f, 0.08f),
+            Vector3.one * 0.16f, goldM);
+        // Hood shell + tip + mask face + eyes + mask strap.
+        Sph("Hood", thiefBody, new Vector3(0f, 1.46f, -0.04f),
+            new Vector3(0.74f, 0.8f, 0.74f), purple);
+        hoodTip = Cone("HoodTip", thiefBody, new Vector3(0f, 1.66f, -0.12f),
+                       0.3f, 0.58f, purpleDark, 12).transform;
+        hoodTip.rotation = Quaternion.Euler(-40f, 0f, 0f);
+        Sph("Face", thiefBody, new Vector3(0f, 1.42f, 0.21f),
+            new Vector3(0.55f, 0.59f, 0.43f), black);
+        Sph("EyeL", thiefBody, new Vector3(-0.145f, 1.47f, 0.4f),
+            Vector3.one * 0.18f, eyeMat);
+        Sph("EyeR", thiefBody, new Vector3(0.145f, 1.47f, 0.4f),
+            Vector3.one * 0.18f, eyeMat);
+        // Small soft contact shadow (gradient disc, feet stay grounded).
+        var cs = new GameObject("ContactShadow");
+        cs.transform.SetParent(thiefRoot, false);
+        const int seg = 28;
+        var verts = new Vector3[seg + 1];
+        var cols = new Color[seg + 1];
+        verts[0] = new Vector3(0f, 0.04f, 0f);
+        cols[0] = new Color(0.02f, 0.01f, 0.06f, 0.55f);
+        for (int i = 0; i < seg; i++)
+        {
+            float a = i * Mathf.PI * 2f / seg;
+            verts[1 + i] = new Vector3(Mathf.Cos(a) * 0.42f, 0.04f,
+                                       Mathf.Sin(a) * 0.42f);
+            cols[1 + i] = new Color(0.02f, 0.01f, 0.06f, 0f);
+        }
+        var tris = new List<int>();
+        for (int i = 0; i < seg; i++)
+        {
+            tris.Add(0); tris.Add(1 + i); tris.Add(1 + (i + 1) % seg);
+        }
+        var mesh = new Mesh { vertices = verts, triangles = tris.ToArray(), colors = cols };
+        mesh.RecalculateBounds();
+        cs.AddComponent<MeshFilter>().mesh = mesh;
+        var mr = cs.AddComponent<MeshRenderer>();
+        mr.material = new Material(Shader.Find("Sprites/Default"));
+        mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        mr.receiveShadow = false;
     }
 
     Transform Limb(Transform parent, Vector3 hip, Material mat, float len = 0.42f)
@@ -911,40 +1038,28 @@ public class Game3D : MonoBehaviour
         float sy0 = safe.yMin / Mathf.Max(1, Screen.height);
         float sy1 = safe.yMax / Mathf.Max(1, Screen.height);
 
-        // Generated gold UI frame behind the top bar text.
-        var uiFrame = LoadSprite3D("gen_uiframe", 0.5f);
-        if (uiFrame != null)
-        {
-            var frameImg = MakeImage(c, "HudFrameArt", uiFrame, Color.white,
-                      new Vector2(sx0, sy1), new Vector2(sx1, sy1),
-                      new Vector2(6f, -170f), new Vector2(-6f, -6f));
-            frameImg.preserveAspect = false;
-        }
-        // Gold-framed top bar, inside the safe area.
-        MakeImage(c, "HudFrame", quadSprite, Gold,
+        // Top panel: dark navy with a thin gold border (4px), 150 tall.
+        var navy = new Color(0.04f, 0.05f, 0.14f, 0.97f);
+        MakeImage(c, "HudBorder", quadSprite, Gold,
                   new Vector2(sx0, sy1), new Vector2(sx1, sy1),
-                  new Vector2(10f, -166f), new Vector2(-10f, -10f));
-        var hudInner = MakeImage(c, "HudInner", quadSprite,
-                  new Color(0.10f, 0.08f, 0.26f, 0.55f),
+                  new Vector2(8f, -150f), new Vector2(-8f, -8f));
+        var hudInner = MakeImage(c, "HudInner", quadSprite, navy,
                   new Vector2(sx0, sy1), new Vector2(sx1, sy1),
-                  new Vector2(20f, -156f), new Vector2(-20f, -20f));
-        hudText = MakeText(hudInner.transform, "LEVEL 1 3D   STEAL THE GEM!", 42,
-                  Color.white, new Vector2(0f, 0.5f), new Vector2(1f, 1f),
-                  new Vector2(16f, 0f), new Vector2(-150f, 0f));
-        // Best-fit + wrap: the long HUD line (level/objective/time/moves)
-        // shrinks to fit its rect instead of overflowing and clipping,
-        // and the reserved 150px on the right keeps it clear of pause.
+                  new Vector2(12f, -146f), new Vector2(-12f, -12f));
+        hudText = MakeText(hudInner.transform, "LEVEL 1 3D  STEAL THE GEM!", 40,
+                  Color.white, new Vector2(0f, 0.52f), new Vector2(1f, 1f),
+                  new Vector2(24f, 0f), new Vector2(-140f, -8f));
         hudText.resizeTextForBestFit = true;
         hudText.resizeTextMinSize = 24;
-        hudText.resizeTextMaxSize = 42;
+        hudText.resizeTextMaxSize = 40;
         hudText.horizontalOverflow = HorizontalWrapMode.Wrap;
-        hintText = MakeText(hudInner.transform, "Tap to move", 36,
+        hintText = MakeText(hudInner.transform, "Tap to move", 34,
                   new Color(0.85f, 0.82f, 1f),
-                  new Vector2(0f, 0f), new Vector2(1f, 0.5f),
-                  new Vector2(16f, 0f), new Vector2(-150f, 0f));
+                  new Vector2(0f, 0f), new Vector2(1f, 0.48f),
+                  new Vector2(24f, 8f), new Vector2(-140f, 0f));
         hintText.resizeTextForBestFit = true;
         hintText.resizeTextMinSize = 22;
-        hintText.resizeTextMaxSize = 36;
+        hintText.resizeTextMaxSize = 34;
         hintText.horizontalOverflow = HorizontalWrapMode.Wrap;
 
         // Pause button, clear of the text, inside the safe area.
@@ -956,29 +1071,28 @@ public class Game3D : MonoBehaviour
         var prt = (RectTransform)pauseGo.transform;
         prt.anchorMin = prt.anchorMax = new Vector2(sx1, sy1);
         prt.pivot = new Vector2(1f, 1f);
-        prt.anchoredPosition = new Vector2(-30f, -30f);
-        prt.sizeDelta = new Vector2(96f, 96f);
+        prt.anchoredPosition = new Vector2(-28f, -28f);
+        prt.sizeDelta = new Vector2(92f, 92f);
         var pBtn = pauseGo.AddComponent<Button>();
         pBtn.targetGraphic = pImg;
         pBtn.onClick.AddListener(() => SetPaused(true));
         MakeText(pauseGo.transform, "II", 54, Gold,
                  Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
 
-        // Moon zone: gold-framed panel, dotted arc, glowing crescent.
-        MakeImage(c, "MoonFrame", quadSprite, Gold,
+        // Moon panel: dark navy, thin gold border, 300 tall.
+        MakeImage(c, "MoonBorder", quadSprite, Gold,
                   new Vector2(sx0, sy0), new Vector2(sx1, sy0),
-                  new Vector2(10f, 10f), new Vector2(-10f, 352f));
-        var panel = MakeImage(c, "MoonPanel", quadSprite,
-                  new Color(0.10f, 0.08f, 0.26f, 0.95f),
+                  new Vector2(8f, 8f), new Vector2(-8f, 300f));
+        var panel = MakeImage(c, "MoonPanel", quadSprite, navy,
                   new Vector2(sx0, sy0), new Vector2(sx1, sy0),
-                  new Vector2(20f, 20f), new Vector2(-20f, 342f));
-        MakeText(panel.transform, "MOON SLIDER", 42, Gold,
+                  new Vector2(12f, 12f), new Vector2(-12f, 296f));
+        MakeText(panel.transform, "MOON SLIDER", 40, Gold,
                  new Vector2(0f, 1f), new Vector2(1f, 1f),
-                 new Vector2(0f, -64f), new Vector2(0f, -6f));
-        MakeText(panel.transform, "<   drag to move moon   >", 36,
+                 new Vector2(0f, -58f), new Vector2(0f, -10f));
+        MakeText(panel.transform, "<   drag to move moon   >", 34,
                  new Color(0.95f, 0.85f, 0.55f, 0.9f),
                  new Vector2(0f, 0f), new Vector2(1f, 0f),
-                 new Vector2(0f, 8f), new Vector2(0f, 56f));
+                 new Vector2(0f, 10f), new Vector2(0f, 54f));
         for (int i = 0; i <= 14; i++)
         {
             float tt = -1f + i * (2f / 14f);
@@ -986,33 +1100,28 @@ public class Game3D : MonoBehaviour
                         new Color(1f, 0.90f, 0.60f, 0.4f),
                         new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
                         Vector2.zero, Vector2.zero);
-            dot.rectTransform.sizeDelta = new Vector2(12f, 12f);
+            dot.rectTransform.sizeDelta = new Vector2(11f, 11f);
             dot.rectTransform.anchoredPosition =
-                new Vector2(tt * 420f, 120f + 70f * (1f - tt * tt));
+                new Vector2(tt * 400f, 104f + 58f * (1f - tt * tt));
         }
         var iconGo = UIObject("MoonIcon", panel.transform);
         moonIcon = (RectTransform)iconGo.transform;
         moonIcon.anchorMin = moonIcon.anchorMax = new Vector2(0.5f, 0f);
         moonIcon.pivot = new Vector2(0.5f, 0.5f);
-        moonIcon.sizeDelta = new Vector2(180f, 180f);
-        var moonSprite = LoadSprite3D("gen_moon", 0.5f);
-        if (moonSprite != null)
-            MakeImage(iconGo.transform, "MoonArt", moonSprite, Color.white,
-                      Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+        moonIcon.sizeDelta = new Vector2(150f, 150f);
         MakeImage(iconGo.transform, "MoonGlow", circleSprite,
-                  new Color(1f, 0.85f, 0.40f, 0.28f),
+                  new Color(1f, 0.85f, 0.40f, 0.22f),
                   Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
         var disc = MakeImage(iconGo.transform, "MoonDisc", circleSprite,
                   new Color(1f, 0.88f, 0.50f, 1f),
                   new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
                   Vector2.zero, Vector2.zero);
-        disc.rectTransform.sizeDelta = new Vector2(104f, 104f);
-        var cut = MakeImage(iconGo.transform, "MoonCut", circleSprite,
-                  new Color(0.10f, 0.08f, 0.26f, 1f),
+        disc.rectTransform.sizeDelta = new Vector2(92f, 92f);
+        var cut = MakeImage(iconGo.transform, "MoonCut", circleSprite, navy,
                   new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
                   Vector2.zero, Vector2.zero);
-        cut.rectTransform.sizeDelta = new Vector2(92f, 92f);
-        cut.rectTransform.anchoredPosition = new Vector2(30f, 14f);
+        cut.rectTransform.sizeDelta = new Vector2(82f, 82f);
+        cut.rectTransform.anchoredPosition = new Vector2(27f, 12f);
 
         // Overlay for pause / win / caught.
         overlay = UIObject("Overlay", c);
@@ -1027,14 +1136,6 @@ public class Game3D : MonoBehaviour
         overlayBody = MakeText(overlay.transform, "", 44, Color.white,
                        new Vector2(0f, 0.56f), new Vector2(1f, 0.66f),
                        Vector2.zero, Vector2.zero);
-        var guardArt = LoadSprite3D("gen_guard_alert", 0.02f);
-        if (guardArt != null)
-        {
-            var ga = MakeImage(overlay.transform, "GuardAlertArt", guardArt,
-                      Color.white, new Vector2(0.62f, 0.56f),
-                      new Vector2(0.98f, 0.82f), Vector2.zero, Vector2.zero);
-            ga.preserveAspect = true;
-        }
         MakeButton(overlay.transform, "RESUME", 0.44f, 0.53f,
                    () => SetPaused(false));
         MakeButton(overlay.transform, "RETRY", 0.33f, 0.42f,
@@ -1050,7 +1151,7 @@ public class Game3D : MonoBehaviour
         if (moonIcon == null) return;
         float t = Mathf.Clamp(moonAngle / 70f, -1f, 1f);
         moonIcon.anchoredPosition =
-            new Vector2(t * 420f, 120f + 70f * (1f - t * t));
+            new Vector2(t * 400f, 104f + 58f * (1f - t * t));
     }
 
     void ShowOverlay(string title, string body)
@@ -1101,12 +1202,12 @@ public class Game3D : MonoBehaviour
 
     bool InMoonZone(Vector2 screenPos)
     {
-        return screenPos.y < Screen.height * 0.19f;
+        return screenPos.y < Screen.height * 0.165f;
     }
 
     bool InHudZone(Vector2 screenPos)
     {
-        return screenPos.y > Screen.height * 0.91f;
+        return screenPos.y > Screen.height * 0.915f;
     }
 
     Vector2 GroundPoint(Vector2 screenPos)
@@ -1277,28 +1378,11 @@ public class Game3D : MonoBehaviour
     {
         if (thiefRoot == null) return;
         thiefRoot.position = W(thiefPos);
-        if (thiefSpriteR != null)
-        {
-            bool moving = moveDt > 0f;
-            if (moving) walkPhase += moveDt * 11f;
-            thiefSpriteR.sprite = moving && thiefWalkSprite != null
-                ? thiefWalkSprite : thiefIdleSprite;
-            float bobY = moving ? Mathf.Abs(Mathf.Sin(walkPhase)) * 0.09f
-                                : Mathf.Sin(Time.time * 2.2f) * 0.02f;
-            thiefBody.localPosition = new Vector3(0f, bobY, 0f);
-            var sc = thiefBody.localScale;
-            sc.x = Mathf.Abs(sc.x) * thiefFlip;
-            thiefBody.localScale = sc;
-            FaceCamera(thiefBody);
-            if (warningRing != null)
-                warningRing.transform.position = W(thiefPos, 0.05f);
-            return;
-        }
         thiefRoot.rotation = Quaternion.Euler(0f, facingYaw, 0f);
         if (moveDt > 0f) walkPhase += moveDt * 11f;
         float swing = moveDt > 0f ? Mathf.Sin(walkPhase) * 38f : 0f;
         float bob = moveDt > 0f ? Mathf.Abs(Mathf.Sin(walkPhase)) * 0.09f
-                                 : Mathf.Sin(Time.time * 2.2f) * 0.02f;
+                                 : Mathf.Abs(Mathf.Sin(Time.time * 2.2f)) * 0.015f;
         thiefBody.localPosition = new Vector3(0f, bob, 0f);
         legL.localRotation = Quaternion.Euler(swing, 0f, 0f);
         legR.localRotation = Quaternion.Euler(-swing, 0f, 0f);
@@ -1374,13 +1458,6 @@ public class Game3D : MonoBehaviour
             var p = gemObj.localPosition;
             p.y = 1.62f + Mathf.Sin(Time.time * 2.4f) * 0.07f;
             gemObj.localPosition = p;
-        }
-        if (gemSpriteT != null)
-        {
-            var gp = gemSpriteT.position;
-            gp.y = gemSpriteBaseY + Mathf.Sin(Time.time * 2.4f) * 0.07f;
-            gemSpriteT.position = gp;
-            FaceCamera(gemSpriteT);
         }
         for (int i = 0; i < lanternLights.Count; i++)
             lanternLights[i].intensity =
